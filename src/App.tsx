@@ -1,8 +1,30 @@
 import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import Island from "./components/Island";
+import SettingsWindow from "./components/SettingsWindow";
 import { IslandErrorBoundary } from "./components/IslandErrorBoundary";
 import { useSettings, settingsReady } from "./stores/settings";
+import type { Settings } from "./types";
+
+/**
+ * 当前窗口的 label。
+ *
+ * 主窗口（岛）是 `"main"`，独立设置窗口是 `"settings"`（由 Rust 的
+ * `open_settings_window` 创建，见 src-tauri/src/lib.rs）。
+ * 两个窗口加载的是同一份前端，靠 label 决定挂哪棵树 —— 这样不用拆第二份
+ * Vite 入口，设置分区组件也只有一套。
+ *
+ * `getCurrentWindow()` 在纯浏览器（非 Tauri）里会抛，兜底成 "main"。
+ */
+function currentWindowLabel(): string {
+  try {
+    return getCurrentWindow().label;
+  } catch {
+    return "main";
+  }
+}
 
 /**
  * 让 HTTP 回环桥跟随设置自动启停。
@@ -46,8 +68,42 @@ function useHttpBridgeSync() {
   }, []);
 }
 
+/**
+ * 让岛跟着设置窗口的改动实时变化。
+ *
+ * 岛和设置窗口是两个 webview、两份 zustand store：设置窗口改一个值，岛如果不监听
+ * 就完全没反应（用户原话：「窗口里改设置岛中无任何反应」）。设置窗口的 store 每次改动
+ * 都会 `emit("settings://preview", 全量设置)`，这里收到后直接覆盖本地 state。
+ *
+ * 注意这里**只改内存**：写盘与否由发送方决定（草稿模式下不写），
+ * 所以「立即应用但不保存」天然成立。
+ */
+function useSettingsPreviewSync() {
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<Settings>("settings://preview", (event) => {
+      if (!event.payload || typeof event.payload !== "object") return;
+      useSettings.setState({ settings: event.payload });
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {
+        /* 非 Tauri 环境忽略 */
+      });
+    return () => unlisten?.();
+  }, []);
+}
+
 export default function App() {
+  // 设置窗口与岛是同一份 bundle：按 label 分流，岛的那棵挂 HTTP 桥同步
+  if (currentWindowLabel() === "settings") return <SettingsWindow />;
+  return <IslandRoot />;
+}
+
+function IslandRoot() {
   useHttpBridgeSync();
+  useSettingsPreviewSync();
   // 兜住渲染期异常：岛是常驻悬浮窗，静默卸载 = 用户眼里「岛凭空消失」且无法自救
   return (
     <IslandErrorBoundary>

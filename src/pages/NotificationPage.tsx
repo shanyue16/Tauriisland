@@ -81,6 +81,8 @@ export default function NotificationPage({ visible = true }: NotificationPagePro
   const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
   /** 本会话内手动清掉的通知 id（仅隐藏本页显示，不动系统通知中心） */
   const [cleared, setCleared] = useState<Set<number>>(() => new Set());
+  /** 列表已滚下去 → 右下角浮出「返回顶部」按钮 */
+  const [showBackToTop, setShowBackToTop] = useState(false);
 
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -167,22 +169,70 @@ export default function NotificationPage({ visible = true }: NotificationPagePro
         </button>
       </div>
 
-      {/* 列表：靠间距分隔，不加卡片/分隔线；底部留出页码指示器的空间 */}
-      <div
-        ref={listRef}
-        className="flex-1 overflow-y-auto"
-        style={{ padding: "6px 18px 14px", overscrollBehavior: "contain" }}
-      >
-        {shown.map((item, index) => (
-          <Row
-            key={item.id}
-            index={index}
-            item={item}
-            isDark={isDark}
-            expandedText={expandedIds.has(item.id)}
-            onToggleText={() => toggleExpanded(item.id)}
-          />
-        ))}
+      {/* 列表：靠间距分隔，不加卡片/分隔线；底部留出页码指示器的空间。
+          滚动发生在内层，浮层（返回顶部）压在下层之上，不参与滚动。 */}
+      <div className="flex-1 relative min-h-0">
+        <div
+          ref={listRef}
+          className="absolute inset-0 overflow-y-auto"
+          style={{ padding: "6px 18px 14px", overscrollBehavior: "contain" }}
+          onScroll={(e) => {
+            const next = e.currentTarget.scrollTop > 24;
+            // 只在跨过阈值时 setState，滚动过程中不做多余的渲染
+            setShowBackToTop((prev) => (prev === next ? prev : next));
+          }}
+        >
+          {shown.map((item, index) => (
+            <Row
+              key={item.id}
+              index={index}
+              item={item}
+              isDark={isDark}
+              expandedText={expandedIds.has(item.id)}
+              onToggleText={() => toggleExpanded(item.id)}
+            />
+          ))}
+        </div>
+
+        {/* 返回顶部：只在真的滚下去之后出现，避免空列表时也压一个按钮 */}
+        {showBackToTop && (
+          <button
+            type="button"
+            aria-label={t("notification.backToTop")}
+            title={t("notification.backToTop")}
+            onClick={() =>
+              listRef.current?.scrollTo({ top: 0, behavior: "smooth" })
+            }
+            className="absolute flex items-center justify-center rounded-full"
+            style={{
+              right: 12,
+              bottom: 10,
+              width: 22,
+              height: 22,
+              background: "var(--surface-2)",
+              border: "1px solid var(--island-border)",
+              color: "var(--island-text)",
+              cursor: "pointer",
+              zIndex: 2,
+              backdropFilter: "blur(8px)",
+              transition: "opacity 140ms ease",
+            }}
+          >
+            <svg
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden
+            >
+              <path d="M12 19V5M5 12l7-7 7 7" />
+            </svg>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -227,10 +277,26 @@ function Row({
         animationDelay: `calc(${Math.min(index, 5) * 18}ms * var(--motion-factor, 1))`,
       }}
     >
-      {/* 应用 chip：密集列表里唯一的扫读锚点（同应用永远同色） */}
-      <div style={appChipStyle(safeAppName, isDark)} aria-hidden>
-        {chipChar}
-      </div>
+      {/* 应用 chip：密集列表里唯一的扫读锚点（同应用永远同色）。
+          外部推送带了图标时直接画图标，位置/尺寸与 chip 完全一致，列表不会跳。 */}
+      {item.icon ? (
+        <img
+          src={item.icon}
+          alt=""
+          aria-hidden
+          style={{
+            width: 17,
+            height: 17,
+            borderRadius: 5,
+            flexShrink: 0,
+            objectFit: "cover",
+          }}
+        />
+      ) : (
+        <div style={appChipStyle(safeAppName, isDark)} aria-hidden>
+          {chipChar}
+        </div>
+      )}
 
       <div className="flex-1 min-w-0">
         {/* 元信息行：应用名 + 相对时间（都压到最小，把视觉权重让给内容） */}

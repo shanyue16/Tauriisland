@@ -15,6 +15,13 @@ export default defineConfig({
         "**/src-tauri/target/**",
         "**/node_modules/**",
         "**/dist/**",
+        // 编辑器/脚本做原子替换时会先在同一目录写临时文件（如
+        // `.useNotifications.ts.6092.xxxx.tmpdir/useNotifications.ts.tmp`），
+        // 文件建好又立刻被删 → chokidar 的 watch 句柄拿到 EBUSY，
+        // 未捕获的 'error' 事件直接把整个 vite dev server 打挂，
+        // 连带 `tauri dev` 报 "beforeDevCommand terminated"。忽略这些临时物。
+        "**/.*.tmpdir/**",
+        "**/*.tmp",
       ],
     },
   },

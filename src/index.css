@@ -82,6 +82,15 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* 独立设置窗口的窗体：无边框 + 连续曲率圆角。
+   `corner-shape: squircle` 是 CSS Borders L4 的超椭圆圆角（WebView2 158 已支持），
+   曲率从直边平滑过渡到转角，观感比 border-radius 的圆弧更"软"。
+   不支持的引擎会忽略这一行、退回普通圆角，不会破坏布局。 */
+.settings-frame {
+  border-radius: 16px;
+  corner-shape: squircle;
+}
+
 /* 隐藏滚动条但保留滚动功能 */
 ::-webkit-scrollbar {
   width: 0;

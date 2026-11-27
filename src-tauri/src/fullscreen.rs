@@ -58,6 +58,18 @@ static PENDING: Mutex<Option<Instant>> = Mutex::new(None);
 /// 比对裸数值而不是 `QUNS_*` 常量符号：语义由 MS Learn 的
 /// `QUERY_USER_NOTIFICATION_STATE` 定义，而常量在 windows crate 各版本里的
 /// 导入路径偶有出入；数值本身是 ABI 稳定的。
+///
+/// ⚠️ 已知误判（用户 2026-11-27 实测，**待优化，暂未改**）：
+/// 这个判据是**全局**的，而且会被"窗口关闭特效"骗到 —— 用户的系统装了一个 DLL 注入的
+/// 窗口动画特效，关闭某些窗口时会短暂进入全屏/独占式呈现，`SHQueryUserNotificationState()`
+/// 因此返回 2/3/4，岛被误隐藏。实测**只有部分窗口会触发**（资源管理器会，记事本不会），
+/// 与第二显示器是否全屏无关（第二屏放全屏视频并不影响第一屏的岛）。
+///
+/// 将来优化的方向（二选一或并用）：
+/// 1. **按显示器判定**：取前台窗口 + `MonitorFromWindow`，只在"全屏窗口正好盖住岛所在
+///    显示器"时才隐藏；全局 QUNS 只作为辅助信号。
+/// 2. **要求持续成立**：连续 N 次轮询都判为全屏才隐藏（特效通常只有几百毫秒），
+///    用 `POLL_MS` 的倍数做去抖。
 #[cfg(windows)]
 fn is_fullscreen_now() -> bool {
     use windows::Win32::UI::Shell::SHQueryUserNotificationState;

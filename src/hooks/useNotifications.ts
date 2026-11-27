@@ -18,6 +18,18 @@ import { formatHm } from "../utils/format";
 const FAST_CHECK_MS = 1500;
 
 /**
+ * 把 createdAt 统一成"秒"。
+ *
+ * 同一个字段有三种来源：岛内自己构造的日程条目和 HTTP 桥都是**秒**，
+ * Windows 通知库读出来的是**毫秒**。保留期过滤要按时间比大小，
+ * 单位混着用会让一批条目凭空消失，所以先归一。
+ */
+function toUnixSeconds(createdAt: number | undefined): number {
+  const v = createdAt ?? 0;
+  return v > 1e12 ? Math.floor(v / 1000) : v;
+}
+
+/**
  * 系统通知轮询 hook。
  *
  * 三条设计约束（见 docs/notifications-plan.md §3.3 / §3.6）：
@@ -37,8 +49,13 @@ export function useNotifications(options: {
   onNew?: (items: NotificationItem[]) => void;
 }) {
   const { visible, fetcher = fetchNotifications, onNew } = options;
-  const { notificationsEnabled, notificationPollMs, notificationMaxItems, notificationBlacklist } =
-    useSettings().settings;
+  const {
+    notificationsEnabled,
+    notificationPollMs,
+    notificationMaxItems,
+    notificationBlacklist,
+    notificationRetentionDays,
+  } = useSettings().settings;
 
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -57,7 +74,14 @@ export function useNotifications(options: {
       const batch = await fetcher(notificationMaxItems);
       // 合并数据库列表与 incoming store（非 toast 来源）
       const incoming = useIncomingNotifications.getState().items;
-      const merged = [...batch, ...incoming];
+      // 保留期过滤（设置里 0 = 永久）：只影响"列表里还显示多久以内的"，
+      // 不动系统通知库本身 —— 用户把保留期改回去，老条目会重新出现。
+      const cutoffSec =
+        notificationRetentionDays > 0
+          ? Math.floor(Date.now() / 1000) - notificationRetentionDays * 86400
+          : 0;
+      const keep = (it: NotificationItem) => cutoffSec === 0 || toUnixSeconds(it.createdAt) >= cutoffSec;
+      const merged = [...batch, ...incoming].filter(keep);
       if (merged.length > 0) {
         const fresh: NotificationItem[] = [];
         setItems((prev) => {
@@ -68,7 +92,10 @@ export function useNotifications(options: {
             seenIdsRef.current.add(it.id);
           }
           // createdAt 缺失时按 0 参与排序：undefined 相减得 NaN，会让整个 sort 顺序乱掉
-          return [...byId.values()].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+          // 这里再 filter 一次：保留期调小后，先前已在列表里的老条目也要立刻消失
+          return [...byId.values()]
+            .filter(keep)
+            .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
         });
         // 首次加载不算"新通知"（避免一进页面就弹一堆）
         if (fresh.length > 0 && seenIdsRef.current.size > fresh.length) {
@@ -79,7 +106,7 @@ export function useNotifications(options: {
       inflightRef.current = false;
       setLoading(false);
     }
-  }, [fetcher, notificationMaxItems]);
+  }, [fetcher, notificationMaxItems, notificationRetentionDays]);
 
   // 可见 + 开启时才轮询；切走立即停（依赖变化会清掉定时器）
   useEffect(() => {

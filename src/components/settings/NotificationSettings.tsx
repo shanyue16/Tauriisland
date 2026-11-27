@@ -60,6 +60,25 @@ function ToggleRow({
 const ADD_SOUND = "#add-custom";
 
 /**
+ * 通知列表保留期的可选值（天），`"0"` = 永久。
+ *
+ * 与 `src/stores/settings.ts` 的 `RETENTION_DAYS` 必须一致（那边负责把
+ * 手改 settings.json 写出来的非法值吸附到最近的合法值，这里只管给下拉选项）。
+ * Dropdown 的泛型约束是 `T extends string`，所以值用字符串、写回 Settings 时转数字。
+ */
+type RetentionValue = "0" | "1" | "3" | "7" | "14" | "30" | "60";
+
+const RETENTION_OPTIONS: { key: RetentionValue; labelKey: string }[] = [
+  { key: "0", labelKey: "settings.notification.retentionForever" },
+  { key: "1", labelKey: "settings.notification.retentionDay1" },
+  { key: "3", labelKey: "settings.notification.retentionDay3" },
+  { key: "7", labelKey: "settings.notification.retentionDay7" },
+  { key: "14", labelKey: "settings.notification.retentionDay14" },
+  { key: "30", labelKey: "settings.notification.retentionDay30" },
+  { key: "60", labelKey: "settings.notification.retentionDay60" },
+];
+
+/**
  * 音效选择器（通知音 / 闹钟音共用）。
  *
  * 取值四态：`none`（静音）/ 内置音 id / 自定义音效库里某条的 id / `ADD_SOUND`（触发上传）。
@@ -432,6 +451,21 @@ export default function NotificationSettings() {
             value={settings.notificationMaxItems}
             onChange={(e) => updateSettings({ notificationMaxItems: Number(e.target.value) })}
           />
+        </div>
+        <div>
+          <div className="flex items-center justify-between text-[11px] mb-1.5">
+            <span className="opacity-60">{t("settings.notification.retention")}</span>
+          </div>
+          <Dropdown
+            value={String(settings.notificationRetentionDays) as RetentionValue}
+            options={RETENTION_OPTIONS}
+            onChange={(v) => updateSettings({ notificationRetentionDays: Number(v) })}
+            t={t}
+            ariaLabel={t("settings.notification.retention")}
+          />
+          <div className="text-[10px] opacity-45 leading-relaxed mt-1">
+            {t("settings.notification.retentionHint")}
+          </div>
         </div>
       </div>
 

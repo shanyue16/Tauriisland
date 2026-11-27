@@ -57,9 +57,11 @@ export default function SettingsPanel() {
   const { settings } = useSettings();
   const { t, lang } = useI18n();
   const theme = THEME_PRESETS[settings.theme];
-  // 侧边栏宽度随语言自适应：中文 88px 足够，英文标签更长（如 Notifications），
-  // 放宽到 118px 避免 nowrap 溢出/截断，仍保证 10 项 × 25px = 250 = 可用高度。
-  const sidebarW = lang === "en" ? 118 : 88;
+  // 侧边栏宽度随语言自适应：中文 112px 足够，英文标签更长（如 Notifications），
+  // 放宽到 150px 避免 nowrap 溢出/截断。
+  // 注意：这套尺寸是给**独立设置窗口**的（800×640，高度富余），不再是当年为 274px
+  // 岛体「10 项 × 25px 刚好塞满」而压缩的版本 —— 岛内最大态早已换成 QuickSettings。
+  const sidebarW = lang === "en" ? 150 : 112;
 
   return (
     <div
@@ -67,14 +69,13 @@ export default function SettingsPanel() {
       style={{ color: theme.text, background: "transparent" }}
     >
       {/* 侧边栏：10 个标签全部可见（导航项被折起来是硬伤，不滚动）。
-          行高 25px × 10 = 250 = 可用高度 250px（274 面板高 − 上下各 12px padding）。
-          历史：8 项 30px/行（240）→ 9 项 27px（243）→ 加「快捷键」后收到 25px 才装得下，
-          这样仍然全部可见，不需要滚动条。 */}
+          行高 34px 比旧版（25px）明显更好点，图标与文字也一起放大。 */}
       <div
         className="flex flex-col overflow-hidden shrink-0"
         style={{
           width: sidebarW,
-          padding: "12px 8px",
+          padding: "14px 10px",
+          gap: 2,
           background: theme.sidebarBg,
           borderRight: `1px solid ${theme.border}`,
         }}
@@ -83,27 +84,27 @@ export default function SettingsPanel() {
           <button
             key={key}
             onClick={() => setActive(key)}
-            className={`sidebar-tab flex flex-row items-center justify-start gap-1.5${
+            className={`sidebar-tab flex flex-row items-center justify-start gap-2.5${
               active === key ? " active" : ""
             }`}
             style={{
               width: "100%",
-              height: 25,
+              height: 34,
               flexShrink: 0,
-              fontSize: 10.5,
+              fontSize: 12.5,
               lineHeight: 1,
               whiteSpace: "nowrap",
               cursor: "pointer",
               border: "none",
-              borderRadius: 7,
+              borderRadius: 8,
               color: theme.text,
               overflow: "hidden",
               textOverflow: "ellipsis",
-              paddingLeft: 8,
+              paddingLeft: 10,
             }}
           >
             <Icon
-              size={14}
+              size={16}
               style={{ display: "block", flexShrink: 0, lineHeight: 1 }}
             />
             <span style={{ lineHeight: 1 }}>{t(labelKey)}</span>

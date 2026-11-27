@@ -181,6 +181,14 @@ export interface Settings {
   /** 提醒停留时长（ms）。鼠标悬停在提醒上时不自动收起 */
   notificationAlertMs: number;
   /**
+   * 通知列表保留时长（天）。**0 = 永久保留**。
+   *
+   * 只决定"列表里还显示多久以内的通知"：超过这个时长的条目不再出现在列表里
+   * （系统通知库本身仍由 Windows 保管，这里不做删除）。
+   * 可选值与设置页下拉一一对应：0 / 1 / 3 / 7 / 14 / 30 / 60。
+   */
+  notificationRetentionDays: number;
+  /**
    * 日程/闹钟通知开关。
    * ⚠️ 本期只落字段与开关，**没有真实触发器** —— 日程数据来源尚未定义。
    * 接入日程模块后由它读取本开关，届时再补调用方（见 docs/notifications-plan.md §3.7）。
@@ -302,6 +310,8 @@ export const DEFAULT_SETTINGS: Settings = {
   notificationMaxItems: 20,
   notificationAlert: true,
   notificationAlertMs: 5000,
+  // 默认永久保留：不改用户已有的列表行为（想清理时自己去设置里挑 1/3/7/14/30/60 天）
+  notificationRetentionDays: 0,
   notifyOnAlarm: true,
   /**
    * 是否向 Windows 推送系统通知（默认开）。

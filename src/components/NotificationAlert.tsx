@@ -45,8 +45,8 @@ export default function NotificationAlert({ item, ref }: NotificationAlertProps)
             height: 32,
             borderRadius: 8,
             objectFit: "cover",
-            // 与第一行文字对齐，而不是被 stretch 拉高
-            alignSelf: "flex-start",
+            // 上下居中：提醒可能只有 1 行也可能 3 行，顶部对齐会让图标看着"飘"在上沿
+            alignSelf: "center",
           }}
         />
       )}

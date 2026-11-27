@@ -20,6 +20,54 @@ use tauri::{
 
 // ── Tauri 命令 ─────────────────────────────────────────────
 
+/// 打开（或聚焦）独立的设置窗口。
+///
+/// 为什么要有独立窗口：岛的最大态只有 530×280，十个设置分区挤在里面，
+/// 每个分区都得为「高度不够」让步（滑块步长、说明文字被砍）。用户要求
+/// 「最大态只留少量设置，更多设置跳转到窗口」，于是岛里只放几个高频项，
+/// 完整设置搬到普通窗口里（可缩放、可滚动、有标题栏可最小化）。
+///
+/// 已存在就 show + unminimize + focus，不重复创建（重复创建会得到第二个
+/// 同名 label 的窗口并直接报错）。
+/// 打开（或聚焦已有的）设置窗口。
+///
+/// 三个入口共用：前端 `open_settings_window` 命令、启动参数 `--settings`、
+/// 以及第二个实例转发过来的「打开设置」事件。
+pub(crate) fn create_settings_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
+    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
+        .title("Tauriisland 设置")
+        .inner_size(800.0, 640.0)
+        .min_inner_size(620.0, 440.0)
+        .resizable(true)
+        // 无边框 + 透明：窗口外形完全交给前端画（连续曲率圆角 + 自绘标题栏）。
+        // 系统阴影关掉，否则会在四角外侧留一圈方形的 DWM 阴影，和圆角对不上。
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .center()
+        .build()
+        .map_err(|e| {
+            // 窗口创建失败只会在前端弹一个 console.error，dev 里看不见；
+            // 这里同时打到终端，排查时不用开 devtools。
+            eprintln!("[settings-window] 创建失败: {e}");
+            format!("创建设置窗口失败: {e}")
+        })?;
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_settings_window(app: AppHandle) -> Result<(), String> {
+    create_settings_window(&app)
+}
+
 /// 获取当前音乐播放信息 — Rust SMTC，自动 spawn_blocking 避免阻塞主线程。
 #[tauri::command]
 async fn get_music() -> Result<smtc::MusicInfo, String> {
@@ -199,9 +247,13 @@ fn set_hotkeys(app: tauri::AppHandle, quit: String, toggle: String) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // `--settings`：直接从命令行打开设置窗口（桌面快捷方式、排查时不必先展开岛）。
+    // 已有实例在跑时，第二个进程把「打开设置」的意图通过命名事件转交给它，自己照常退出。
+    let open_settings_on_start = std::env::args().skip(1).any(|a| a == "--settings");
+
     // 单实例判定必须在任何窗口/托盘/线程创建之前 —— 第二个实例直接在这里退出，
     // 只负责把已有的那个叫醒（见 single_instance 模块注释）。
-    single_instance::ensure_single_instance();
+    single_instance::ensure_single_instance(open_settings_on_start);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -224,6 +276,7 @@ pub fn run() {
             set_hotkeys,
             set_http_bridge,
             bridge_status,
+            open_settings_window,
         ])
         .setup(move |app| {
             // 初始隐藏 → 防止窗口在 (0,0) 闪一下
@@ -244,6 +297,15 @@ pub fn run() {
 
             // 单实例：监听「用户又点了一次应用」的信号，把窗口拉出来置前。
             single_instance::spawn_activation_listener(app.handle().clone());
+
+            // 「打开设置」通道：第二个实例带 --settings 启动时由这里建窗口；
+            // 首实例自己带 --settings 启动也在这里直接开。
+            single_instance::spawn_settings_listener(app.handle().clone());
+            if open_settings_on_start {
+                if let Err(e) = create_settings_window(app.handle()) {
+                    eprintln!("[settings-window] 启动参数 --settings 打开失败: {e}");
+                }
+            }
 
             // 系统托盘：**失败绝不能带走整个应用**。
             // 历史故障（症状"窗口闪一下就消失"）：窗口已经在上面 show() 出来了，随后
@@ -305,23 +367,27 @@ pub(crate) fn request_quit(app: &AppHandle) {
 }
 
 fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let show_item = MenuItem::with_id(app, "show", "显示灵动岛", true, None::<&str>)?;
-    let hide_item = MenuItem::with_id(app, "hide", "隐藏灵动岛", true, None::<&str>)?;
+    // 「设置」：与 `open_settings_window` 命令、`--settings` 启动参数走同一个工厂函数，
+    // 三个入口建出来的窗口完全一致（用户 m02409-3）。
+    let settings_item = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
+    // 显示/隐藏合并成一项（用户 m02409-3）：直接复用快捷键那套 toggle ——
+    // 手动隐藏过就显示、否则隐藏，状态机只有一套（涉及 MANUAL_HIDDEN 标记）。
+    let toggle_item = MenuItem::with_id(app, "toggle", "显示 / 隐藏灵动岛", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&settings_item, &toggle_item, &quit_item])?;
 
     let mut tray = TrayIconBuilder::with_id("main-tray")
         .tooltip("Tauriisland · 灵动岛")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_or_create_island(app),
-            "hide" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
+            "settings" => {
+                if let Err(e) = create_settings_window(app) {
+                    eprintln!("[settings-window] 托盘「设置」打开失败: {e}");
                 }
             }
+            "toggle" => hotkeys::toggle_island(app),
             "quit" => request_quit(app),
             _ => {}
         })

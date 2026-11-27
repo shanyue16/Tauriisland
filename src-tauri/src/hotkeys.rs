@@ -243,7 +243,10 @@ fn quit_app(app: &AppHandle) {
 }
 
 /// 显示/隐藏切换（窗口操作 marshal 回主线程）。
-fn toggle_island(app: &AppHandle) {
+///
+/// 托盘菜单的「显示 / 隐藏灵动岛」也调它：两处必须是同一套状态机，
+/// 否则手动隐藏标记（MANUAL_HIDDEN）会和实际可见性打架。
+pub(crate) fn toggle_island(app: &AppHandle) {
     let inner = app.clone();
     let _ = app.run_on_main_thread(move || {
         if is_manual_hidden() {

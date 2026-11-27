@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "../stores/settings";
 import { useI18n } from "../i18n";
 import { type HorizontalPosition, type IslandState, THEME_PRESETS } from "../types";
-import SettingsPanel from "./SettingsPanel";
+import QuickSettings from "./QuickSettings";
 import TimePage from "../pages/TimePage";
 import WeatherPage from "../pages/WeatherPage";
 import MusicPage from "../pages/MusicPage";
@@ -49,6 +49,7 @@ import {
   indexOfPage,
 } from "../utils/pages";
 import { canScrollableAncestorScroll } from "../utils/scroll";
+import { islandThemeVars } from "../utils/themeVars";
 import { formatClock, formatHm } from "../utils/format";
 
 // 页面路由全部集中在 utils/pages.ts（顺序、总数、跨态回落规则）
@@ -93,6 +94,22 @@ const MINIMAL_W_WITH_MUSIC = 320;
  * 现在窗口 = 岛本体 + 两侧留白，阴影有空间自然扩散。
  */
 const SHADOW_PAD = 12;
+
+/**
+ * 「内容滚到边缘 → 升级成翻页手势」的两个门槛（见 handleWheel）。
+ *
+ * EDGE_QUIET_MS：距上一次"内容真的滚动"至少隔这么久，才承认这是新的手势。
+ *   触控板惯性可达数百毫秒，期间 delta 会继续往同一个方向泼，
+ *   旧实现一句话就把整页切走了 —— 这就是"滚通知列表容易误翻页"的根因。
+ * FLICK_WINDOW_MS / FLICK_PX：什么算"快速连续滚多级滚轮"（用户口径）。
+ *   在同一方向上一串滚轮间隔不超过 FLICK_WINDOW_MS、且累计滚过 FLICK_PX 才算；
+ *   一次一格的慢滚永远到不了 180px，于是只会滚内容、不会翻页。
+ *   180px ≈ 两次标准滚轮格（每格 ~100px），也就是"连着滚两下以上"。
+ */
+const EDGE_QUIET_MS = 220;
+const FLICK_WINDOW_MS = 200;
+const FLICK_PX = 180;
+
 /**
  * 最大态（设置页）尺寸 = 展开态尺寸（**含四周 SHADOW_PAD 留白**）。
  *
@@ -742,6 +759,15 @@ export default function Island() {
     setState("expanded");
   }, [setState, setCurrentPage]);
 
+  // 「内容滚到头」之后把滚轮升级成翻页手势的判定状态（见 handleWheel）。
+  // lastContentScrollRef：上一次内容真的滚动了的时间戳（用它在边缘处做静默期）；
+  // wheelBurstRef：当前这串滚轮的爆发统计 —— 慢滚只滚内容，"快速连续滚多级"才翻页。
+  //   dir: 这一串的方向（1 下 / -1 上），方向一变就重新开一串；
+  //   at:  这一串最后一次事件的时间戳；
+  //   acc: 这一串累计滚过的像素（绝对值）。
+  const lastContentScrollRef = useRef(0);
+  const wheelBurstRef = useRef({ dir: 0, at: 0, acc: 0 });
+
   const handleWheel = useCallback(
     (e: React.WheelEvent) => {
       if (!settings.wheelEnabled) return;
@@ -750,16 +776,50 @@ export default function Island() {
 
       const root = e.currentTarget as HTMLElement;
       const target = e.target as Element | null;
-      // 滚轮落在页内可滚动区域（通知列表、设置面板）**且内容还能朝这个方向滚**时，
-      // 把这次滚轮让给内容 —— 不翻页、也不 preventDefault。
-      // 内容已滚到头就往下走状态机（于是"设置面板滚到顶再上滚"能回到展开态）。
+      const now = Date.now();
+      const dirSign = e.deltaY > 0 ? 1 : -1;
+
+      // 先统计"这一串滚轮"：同一方向、相邻事件间隔不超过 FLICK_WINDOW_MS 就算一串，
+      // 累计滚过的像素记在 acc 里。方向一变就重新开一串（来回抖不会误判成快速滚动）。
+      const burst = wheelBurstRef.current;
+      if (burst.dir === dirSign && now - burst.at <= FLICK_WINDOW_MS) {
+        burst.acc += Math.abs(e.deltaY);
+      } else {
+        burst.dir = dirSign;
+        burst.acc = Math.abs(e.deltaY);
+      }
+      burst.at = now;
+      const flick = burst.acc >= FLICK_PX;
+
+      // 滚轮落在页内可滚动区域（通知列表、设置面板）时，它的职责是**滚内容**：
+      //   · 内容还能朝这个方向滚 → 整串让给内容（惯性尾巴也一样，绝不翻页）；
+      //   · 已到顶端/底端 → 只有"快速连续滚多级"才升级成翻页，慢滚什么都不做。
+      // 这是用户口径的直接实现：慢滚 = 上下滚页面，快速连续滚多级 = 翻页。
       //
       // 注意：这里**不能**因为"落在可滚动区域内"就无条件 return。
       // 之前多了一道 `if (isInsideScrollable(...)) return;`，导致设置面板滚到顶后
-      // 仍然被拦下，用户永远无法从 maximal 滚回 expanded —— 这就是该 bug 的根因。
-      if (canScrollableAncestorScroll(target, e.deltaY, root)) return;
+      // 仍然被拦下，用户永远无法从 maximal 滚回 expanded —— 就是该 bug 的根因。
+      if (canScrollableAncestorScroll(target, e.deltaY, root)) {
+        lastContentScrollRef.current = now;
+        return;
+      }
+      // 内容滚不动了（或者这一页本来就没有可滚内容）：**翻页只认「快速连续滚多级」**。
+      // 用户口径：慢滚 = 上下滚页面，快速连滚多级 = 翻页。
+      //
+      // 上一版在这里把"滚不动"当成了"可以翻页"，于是通知列表只有几条、根本滚不动时，
+      // 滚一格就翻页 —— 用户实测的原话是「不如原来，滚一格都是切换页面」。
+      // 现在不可滚也一样要求 flick：什么都不做才是对的。
+      //
+      // 唯一例外是最小态 → 悬浮态：那是"叫醒岛"的手势，一格就够（用户没抱怨过它）。
+      if (state !== "minimal") {
+        // 刚有过真实内容滚动就别顺手翻页（惯性尾巴）。
+        if (now - lastContentScrollRef.current < EDGE_QUIET_MS) return;
+        if (!flick) return;
+        // 翻页后把这一串清零，避免"翻一页之后剩下的惯性再翻一页"。
+        burst.acc = 0;
+      }
 
-      const dir = e.deltaY > 0 ? 1 : -1;
+      const dir = dirSign;
       let acted = true;
 
       if (state === "minimal") {
@@ -995,70 +1055,8 @@ export default function Island() {
   const theme = THEME_PRESETS[settings.theme];
 
   // CSS 变量：让 index.css 与各页面自适应主题。
-  // 注意 --island-border 必须在这里注入：:root 里的默认值是深色主题的白色描边，
-  // 浅色主题下如果不覆盖，页面的发丝分隔线（日历英雄块、通知页 header、下拉浮层）
-  // 在近白底上几乎看不见。
-  const cssVars: React.CSSProperties = (
-    settings.theme === "dark"
-      ? {
-          "--island-text": "#ffffff",
-          "--island-text-muted": "rgba(255,255,255,0.65)",
-          "--island-border": "rgba(255,255,255,0.12)",
-          "--sidebar-tab-hover": "rgba(255,255,255,0.08)",
-          "--sidebar-tab-active": "rgba(255,255,255,0.14)",
-          "--sidebar-tab-active-hover": "rgba(255,255,255,0.2)",
-          "--slider-track": "rgba(255,255,255,0.15)",
-          "--slider-thumb-bg": "#ffffff",
-          "--switch-track": "rgba(255,255,255,0.2)",
-          "--switch-thumb-bg": "#ffffff",
-          // 通用语义面/状态色（各页面别再就地写 rgba(255,255,255,x)）
-          "--surface-1": "rgba(255,255,255,0.05)",
-          "--surface-2": "rgba(255,255,255,0.08)",
-          "--surface-3": "rgba(255,255,255,0.14)",
-          "--input-bg": "rgba(0,0,0,0.2)",
-          "--accent-glow": "rgba(255,255,255,0.45)",
-          "--state-info": "#5aa9ff",
-          // 浮层（年月下拉 / 悬浮提示）：深色主题用比岛体略亮的深灰
-          "--popover-bg": "rgba(30,32,38,0.98)",
-          "--popover-shadow": "0 10px 26px rgba(0,0,0,0.55)",
-          // 日历语义色（深色底上用亮色）
-          "--cal-holiday": "#ff7a7a",
-          "--cal-festival": "#5aa9ff",
-          "--cal-rest-cell": "rgba(255,122,122,0.10)",
-          "--cal-rest-pill-bg": "rgba(255,122,122,0.16)",
-          "--cal-rest-pill-fg": "#ff9a9a",
-          "--cal-work-pill-bg": "rgba(255,207,107,0.16)",
-          "--cal-work-pill-fg": "#ffcf6b",
-        }
-      : {
-          "--island-text": "#1d1d1f",
-          "--island-text-muted": "rgba(29,29,31,0.55)",
-          "--island-border": "rgba(0,0,0,0.12)",
-          "--sidebar-tab-hover": "rgba(0,0,0,0.06)",
-          "--sidebar-tab-active": "rgba(0,0,0,0.1)",
-          "--sidebar-tab-active-hover": "rgba(0,0,0,0.14)",
-          "--slider-track": "rgba(0,0,0,0.12)",
-          "--slider-thumb-bg": "#ffffff",
-          "--switch-track": "rgba(0,0,0,0.15)",
-          "--switch-thumb-bg": "#ffffff",
-          "--surface-1": "rgba(0,0,0,0.04)",
-          "--surface-2": "rgba(0,0,0,0.06)",
-          "--surface-3": "rgba(0,0,0,0.10)",
-          "--input-bg": "rgba(0,0,0,0.05)",
-          "--accent-glow": "rgba(0,0,0,0.22)",
-          "--state-info": "#0a6cff",
-          "--popover-bg": "rgba(252,252,253,0.98)",
-          "--popover-shadow": "0 10px 26px rgba(0,0,0,0.18)",
-          // 日历语义色（浅色底上要用更深的同色系，浅红/浅蓝在近白底上会糊成一片）
-          "--cal-holiday": "#d70015",
-          "--cal-festival": "#0a6cff",
-          "--cal-rest-cell": "rgba(255,59,48,0.12)",
-          "--cal-rest-pill-bg": "rgba(255,59,48,0.12)",
-          "--cal-rest-pill-fg": "#d70015",
-          "--cal-work-pill-bg": "rgba(255,159,10,0.18)",
-          "--cal-work-pill-fg": "#a15c00",
-        }
-  ) as React.CSSProperties;
+  // 表本身在 `utils/themeVars.ts`（设置窗口要用同一份，否则白底窗口里全是白字）。
+  const cssVars: React.CSSProperties = islandThemeVars(settings.theme);
 
   // portal 到 document.body 的浮层（Dropdown 下拉、Hint 悬浮提示）不在岛体子树里，
   // 拿不到上面这批行内变量，会回落到 index.css 里 `:root` 的**深色默认值** ——
@@ -1366,7 +1364,10 @@ export default function Island() {
             zIndex: 1,
           }}
         >
-          <SettingsPanel />
+          {/* 最大态只留少量高频设置（主题/透明度/圆角）+「更多设置」按钮；
+            完整分区在独立的设置窗口里（Rust `open_settings_window`）——
+            岛体 530×280 塞十页，每页都得为高度让步，越全越难用。 */}
+        <QuickSettings />
         </div>
 
         {/* 新通知提醒层：最高 z-index，盖住当前态的内容（state 不变，收起即回原样） */}

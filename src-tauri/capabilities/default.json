@@ -3,7 +3,8 @@
   "identifier": "default",
   "description": "default permissions for tauriisland",
   "windows": [
-    "main"
+    "main",
+    "settings"
   ],
   "permissions": [
     "core:default",
@@ -11,6 +12,17 @@
     "core:window:allow-set-size",
     "core:window:allow-set-position",
     "core:window:allow-current-monitor",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "core:event:allow-listen",
+    "core:event:allow-emit",
     "core:webview:default",
     "core:tray:default",
     "autostart:default",

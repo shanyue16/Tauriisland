@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { emit } from "@tauri-apps/api/event";
 import {
   type Settings,
   type IslandState,
@@ -17,6 +18,18 @@ interface SettingsStore {
   setCurrentPage: (p: number) => void;
   updateSettings: (partial: Partial<Settings>) => void;
   resetSettings: () => void;
+  /**
+   * 设置窗口的「草稿模式」开关。
+   *
+   * 打开期间 `updateSettings` 只改内存（岛里立刻能看到效果），**不写盘**；
+   * 用户点「保存」才落盘，点「放弃」回滚到上次落盘的样子。
+   */
+  previewMode: boolean;
+  /** 草稿模式下是否有未保存的改动（标题栏「保存」与关窗提示都看它） */
+  dirty: boolean;
+  setPreviewMode: (on: boolean) => void;
+  saveSettings: () => void;
+  discardSettings: () => void;
 }
 
 // —— 设置持久化（tauri-plugin-store）——
@@ -29,6 +42,28 @@ const disk = createDiskChannel<Settings>(STORE_FILE, STORE_KEY);
 /** 落盘（合并写入，200ms 去抖，避免连续拖动滑块时频繁写文件） */
 function persist(settings: Settings) {
   disk.write(settings);
+}
+
+/**
+ * 最近一次真正落盘的设置快照 —— 「放弃修改」就是回滚到它。
+ *
+ * 存的是引用而不是深拷贝：每次改动都会产生新的 settings 对象（不可变更新），
+ * 旧对象不会被就地改写，所以引用一直代表"那一刻"的内容。
+ */
+let savedSnapshot: Settings = cloneDefaults();
+
+/**
+ * 把当前这版设置推给**另一个窗口**的 store。
+ *
+ * 为什么需要：岛和设置窗口是两个 webview，各有一份 zustand store，
+ * 彼此看不见对方的内存改动。设置窗口改一个值，岛必须立刻跟着变（用户要求"立即应用"），
+ * 所以每次改动都广播一次全量设置；收到的一方直接 setState —— 收到就只影响界面，
+ * 落盘与否由发送方（是否草稿模式）决定。
+ */
+function broadcastPreview(next: Settings) {
+  void emit("settings://preview", next).catch(() => {
+    /* 非 Tauri 环境（纯浏览器预览）忽略 */
+  });
 }
 
 /**
@@ -86,6 +121,21 @@ function normalizeBlacklist(value: unknown): string[] {
     .filter((v): v is string => typeof v === "string")
     .map((v) => v.trim())
     .filter((v) => v.length > 0);
+}
+
+/**
+ * 通知保留期允许的取值（天）。0 = 永久。
+ *
+ * 与设置页下拉的选项一一对应，**不在表内的值会被吸附到最近的合法值**：
+ * 用户手改 settings.json 写成 5 天时，下拉不会出现"空白选中"，
+ * 而是落到 3 天或 7 天里更近的那个。
+ */
+const RETENTION_DAYS = [0, 1, 3, 7, 14, 30, 60] as const;
+
+function normalizeRetentionDays(value: unknown, def: number): number {
+  const n = num(value, def, 0, 60);
+  if (RETENTION_DAYS.includes(n as (typeof RETENTION_DAYS)[number])) return n;
+  return RETENTION_DAYS.reduce((best, d) => (Math.abs(d - n) < Math.abs(best - n) ? d : best), 0);
 }
 
 /**
@@ -297,6 +347,7 @@ function normalizeSettings(raw: unknown): Settings {
     notificationMaxItems: num(r.notificationMaxItems, d.notificationMaxItems, 5, 100),
     notificationAlert: bool(r.notificationAlert, d.notificationAlert),
     notificationAlertMs: num(r.notificationAlertMs, d.notificationAlertMs, 2000, 15000),
+    notificationRetentionDays: normalizeRetentionDays(r.notificationRetentionDays, d.notificationRetentionDays),
     notifyOnAlarm: bool(r.notifyOnAlarm, d.notifyOnAlarm),
     systemNotification: bool(r.systemNotification, d.systemNotification),
     // 音效：取值合法性交给 audio.ts 的 pickSource（未知 id 回退默认音，不会静默变哑）；
@@ -327,6 +378,8 @@ export async function hydrateSettings(): Promise<void> {
     const saved = (await disk.read()) as Partial<Settings> | null;
     const next = normalizeSettings(saved);
     useSettings.setState({ settings: next });
+    // 读盘得到的就是"已保存"的基线：之后草稿模式下的「放弃」回滚到这里。
+    savedSnapshot = next;
     // 旧版把音频本体写在 settings.json 里：搬进 sounds.json，并把 settings 侧重写成纯元数据。
     // 白名单从旧默认升级到新默认（新增 Folia）同样要落盘一次，否则每次启动都白算一遍。
     if (legacySoundData.length > 0 || whitelistUpgraded) {
@@ -346,17 +399,48 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   settings: DEFAULT_SETTINGS,
   state: "minimal",
   currentPage: 0,
+  previewMode: false,
+  dirty: false,
   setState: (s) => set({ state: s }),
   setCurrentPage: (p) => set({ currentPage: p }),
   updateSettings: (partial) => {
-    set((st) => ({ settings: { ...st.settings, ...partial } }));
-    persist(get().settings);
+    const next = { ...get().settings, ...partial };
+    set({ settings: next });
+    if (get().previewMode) {
+      // 设置窗口里：只应用、不落盘。岛会通过 settings://preview 立刻跟着变。
+      set({ dirty: true });
+    } else {
+      // 岛内（快捷设置等）与其它页面的改动照旧立即保存。
+      savedSnapshot = next;
+      set({ dirty: false });
+      persist(next);
+    }
+    broadcastPreview(next);
   },
   resetSettings: () => {
-    // 重置后立即落盘：否则下次启动会从旧文件读回被重置前的值
     const defaults = cloneDefaults();
     set({ settings: defaults });
+    if (get().previewMode) {
+      set({ dirty: true });
+      broadcastPreview(defaults);
+      return;
+    }
+    // 重置后立即落盘：否则下次启动会从旧文件读回被重置前的值
+    savedSnapshot = defaults;
+    set({ dirty: false });
     persist(defaults);
+    broadcastPreview(defaults);
+  },
+  setPreviewMode: (on) => set({ previewMode: on, dirty: false }),
+  saveSettings: () => {
+    const cur = get().settings;
+    savedSnapshot = cur;
+    set({ dirty: false });
+    persist(cur);
+  },
+  discardSettings: () => {
+    set({ settings: savedSnapshot, dirty: false });
+    broadcastPreview(savedSnapshot);
   },
 }));
 
