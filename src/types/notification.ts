@@ -24,6 +24,11 @@ export interface NotificationItem {
   source: NotificationSource;
   /** 外部来源的原始 id（UIA 会话 id、HTTP 幂等键等），系统通知为 undefined */
   externalId?: string;
+  /**
+   * 可选图标（data URL，`data:image/png;base64,…`）。
+   * 只有 HTTP 回环桥会带；提醒里画在蓝色竖线左侧。系统通知没有图标。
+   */
+  icon?: string;
 }
 
 /** Rust 侧 serde 用 snake_case，这里做一次映射，避免上层到处写 snake_case */
@@ -37,6 +42,8 @@ export interface RawNotificationItem {
   kind: string;
   source?: string;
   external_id?: string;
+  /** 可选图标（data URL），仅 HTTP 回环桥会带 */
+  icon?: string;
 }
 
 const VALID_SOURCES = new Set(["toast", "wechat", "feishu", "ipc"]);
@@ -53,6 +60,7 @@ export function fromRaw(raw: RawNotificationItem): NotificationItem {
     kind: raw.kind ?? "toast",
     source: source as NotificationSource,
     externalId: raw.external_id ?? undefined,
+    icon: raw.icon ?? undefined,
   };
 }
 

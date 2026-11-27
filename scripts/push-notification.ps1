@@ -20,6 +20,11 @@
 
 .EXAMPLE
   pwsh -File scripts\push-notification.ps1 -Title "Hello" -Body "second line" -Ttl 30
+
+.EXAMPLE
+  # With an app icon: the image is sent as a data URL and drawn left of the accent bar.
+  powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
+      -AppName "Build bot" -Title "Build finished" -Icon .\assets\icon.png
 #>
 [CmdletBinding()]
 param(
@@ -41,6 +46,10 @@ param(
 
   # Optional dedupe key; re-posting the same key updates the existing item.
   [string]$IdempotencyKey = "",
+
+  # Optional icon image (.png / .jpg / .jpeg / .webp). Sent inline as a data URL,
+  # because the island never fetches remote images. Keep it small (<= ~128x128).
+  [string]$Icon = "",
 
   # Print the resolved endpoint and exit without sending anything.
   [switch]$DryRun
@@ -72,6 +81,22 @@ $payload = @{
   ttl      = $Ttl
 }
 if ($IdempotencyKey) { $payload["idempotency_key"] = $IdempotencyKey }
+
+# Optional icon: read the file and inline it as a data URL. The bridge only accepts
+# data: URLs (it never fetches the network), so base64 is the only way in.
+if ($Icon) {
+  $iconPath = (Resolve-Path -LiteralPath $Icon).ProviderPath
+  $ext = [System.IO.Path]::GetExtension($iconPath).ToLowerInvariant()
+  $mime = switch ($ext) {
+    ".png" { "image/png" }
+    ".jpg" { "image/jpeg" }
+    ".jpeg" { "image/jpeg" }
+    ".webp" { "image/webp" }
+    default { throw "unsupported icon type '$ext' (use .png, .jpg, .jpeg or .webp)" }
+  }
+  $base64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($iconPath))
+  $payload["icon"] = "data:$mime;base64,$base64"
+}
 
 # -Compress keeps the JSON on one line; ConvertTo-Json escapes nothing exotic here.
 $json = $payload | ConvertTo-Json -Compress

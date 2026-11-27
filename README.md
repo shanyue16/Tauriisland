@@ -262,6 +262,10 @@ Content-Type: application/json
 - `idempotency_key`：幂等键（≤128 字符，同 source 下重复提交会覆盖而非新增）
 - `action_url`：点击后打开的 URL（仅允许 `https://`）
 - `created_at`：创建时间（Unix 秒，默认当前时间）
+- `icon`：**可选应用图标**，必须是 data URL（`data:image/png;base64,…`、`jpeg`、`webp`），
+  ≤64000 字符；有图标时画在提醒里**蓝色竖线的左侧**（32×32）。**不接受 http(s) URL** ——
+  岛不会为了一条通知去访问网络。空串等于没有图标。建议先把图缩到 128×128 再 base64。
+  仓库脚本可以直接传文件：`-Icon .\assets\icon.png`（按扩展名自动定 MIME）。
 
 成功返回 `201`：
 

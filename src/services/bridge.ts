@@ -40,6 +40,7 @@ function normalizeBridgeItem(raw: unknown): NotificationItem | null {
     kind: typeof r.kind === 'string' && r.kind ? r.kind : 'toast',
     source: 'ipc',
     externalId: typeof r.externalId === 'string' ? r.externalId : undefined,
+    icon: typeof r.icon === 'string' && r.icon ? r.icon : undefined,
   };
 }
 

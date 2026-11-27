@@ -45,6 +45,10 @@ pub struct CreateNotificationRequest {
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub action_url: Option<String>,
+    /// 可选图标：data URL（`data:image/png;base64,…` / jpeg / webp）。
+    /// 只走请求体，不接受 URL —— 岛不做任何网络抓取。
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -188,6 +192,57 @@ static INNER: LazyLock<Arc<Mutex<BridgeInner>>> =
 
 type AppState = Arc<BridgeState>;
 
+/// 校验可选图标。
+///
+/// 只接受 data URL（PNG / JPEG / WebP 的 base64），**不接受 http(s) URL**：
+/// 一是岛不该因为一条通知去访问网络，二是远程图标会让通知渲染依赖外部可用性。
+/// 上限 64_000 字符（≈48 KB 二进制），足够 128×128 的图标，也避免事件体过大。
+fn validate_icon(raw: &str) -> Result<Option<String>, (StatusCode, Json<ErrorResponse>)> {
+    const ALLOWED: [&str; 3] = [
+        "data:image/png;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/webp;base64,",
+    ];
+    const MAX_CHARS: usize = 64_000;
+
+    let value = raw.trim();
+    if value.is_empty() {
+        // 空串等价于"没有图标"，不算错误（方便调用方把字段常驻在模板里）。
+        return Ok(None);
+    }
+    if value.len() > MAX_CHARS {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: format!(
+                    "icon 过长（{} 字符，上限 {}），请先缩到 128×128 左右再 base64",
+                    value.len(),
+                    MAX_CHARS
+                ),
+            }),
+        ));
+    }
+    if !ALLOWED.iter().any(|prefix| value.starts_with(prefix)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "icon 只接受 data:image/png|jpeg|webp;base64,… 形式（不支持 http(s) URL）"
+                    .into(),
+            }),
+        ));
+    }
+    let payload = value.split_once("base64,").map(|(_, rest)| rest).unwrap_or("");
+    if payload.is_empty() || payload.len() % 4 != 0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "icon 的 base64 负载不完整（长度必须是 4 的倍数）".into(),
+            }),
+        ));
+    }
+    Ok(Some(value.to_string()))
+}
+
 fn validate_request(req: &CreateNotificationRequest, now: i64) -> Result<NotificationItem, (StatusCode, Json<ErrorResponse>)> {
     // 长度一律按**字符**算。按字节算会让中文吃亏：一个汉字 3 字节，
     // 卡 40 字节等于只允许 13 个汉字的应用名，正常应用名会被误判成 400。
@@ -228,6 +283,11 @@ fn validate_request(req: &CreateNotificationRequest, now: i64) -> Result<Notific
 
     let title = req.title.replace(['\n', '\r'], " ");
 
+    let icon = match req.icon.as_deref() {
+        Some(raw) => validate_icon(raw)?,
+        None => None,
+    };
+
     Ok(NotificationItem {
         id: 0,
         app_id: format!("ipc:{}", req.source),
@@ -238,6 +298,7 @@ fn validate_request(req: &CreateNotificationRequest, now: i64) -> Result<Notific
         kind: "ipc".into(),
         source: "ipc".into(),
         external_id: req.idempotency_key.clone(),
+        icon,
     })
 }
 
@@ -661,4 +722,40 @@ fn start_ttl_cleanup(app: tauri::AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_accepts_png_data_url() {
+        let value = "data:image/png;base64,iVBORw0KGgo=";
+        assert_eq!(validate_icon(value).unwrap().as_deref(), Some(value));
+    }
+
+    #[test]
+    fn icon_blank_means_no_icon() {
+        assert!(validate_icon("   ").unwrap().is_none());
+        assert!(validate_icon("").unwrap().is_none());
+    }
+
+    #[test]
+    fn icon_rejects_remote_url() {
+        // 岛不抓网络：http(s) URL 与别的 MIME 一律拒
+        assert!(validate_icon("https://example.com/icon.png").is_err());
+        assert!(validate_icon("data:text/html;base64,PGI+").is_err());
+    }
+
+    #[test]
+    fn icon_rejects_broken_base64() {
+        assert!(validate_icon("data:image/png;base64,abc").is_err());
+        assert!(validate_icon("data:image/png;base64,").is_err());
+    }
+
+    #[test]
+    fn icon_rejects_oversize() {
+        let big = format!("data:image/png;base64,{}", "A".repeat(64_000));
+        assert!(validate_icon(&big).is_err());
+    }
 }

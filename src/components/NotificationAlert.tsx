@@ -34,6 +34,23 @@ export default function NotificationAlert({ item, ref }: NotificationAlertProps)
       className="w-full flex items-start gap-3"
       style={{ padding: `${ALERT_PAD_Y}px ${ALERT_PAD_X}px` }}
     >
+      {/* 可选应用图标（HTTP 桥推送时带 data URL）：画在 accent 竖线**左侧** */}
+      {item.icon && (
+        <img
+          src={item.icon}
+          alt=""
+          className="shrink-0"
+          style={{
+            width: 32,
+            height: 32,
+            borderRadius: 8,
+            objectFit: "cover",
+            // 与第一行文字对齐，而不是被 stretch 拉高
+            alignSelf: "flex-start",
+          }}
+        />
+      )}
+
       {/* 左侧 accent 竖线：唯一的结构性标记，标示"这是一条新通知" */}
       <div
         className="shrink-0"

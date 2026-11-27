@@ -66,6 +66,11 @@ pub struct NotificationItem {
     /// 外部来源的原始 id（UIA 的会话 id、HTTP 的幂等键等），系统通知为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_id: Option<String>,
+    /// 可选图标，只有外部来源（`ipc`）会带，值是 data URL：
+    /// `data:image/png;base64,…` / jpeg / webp。**不接受 http(s) URL**——岛不抓网络，
+    /// 图标由调用方随请求体一起发上来（详见 http_bridge 的 validate_icon）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 // ── 纯函数 ─────────────────────────────────────────────────
@@ -382,6 +387,7 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
             kind: "toast".to_string(),
             source: "toast".to_string(),
             external_id: None,
+            icon: None,
         });
     }
 
