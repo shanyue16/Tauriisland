@@ -48,7 +48,7 @@ import {
   mediumPageOnReturn,
   indexOfPage,
 } from "../utils/pages";
-import { canScrollableAncestorScroll } from "../utils/scroll";
+import { canScrollElement, findScrollableAncestor } from "../utils/scroll";
 import { islandThemeVars } from "../utils/themeVars";
 import { formatClock, formatHm } from "../utils/format";
 
@@ -767,6 +767,9 @@ export default function Island() {
   //   acc: 这一串累计滚过的像素（绝对值）。
   const lastContentScrollRef = useRef(0);
   const wheelBurstRef = useRef({ dir: 0, at: 0, acc: 0 });
+  // 页内滚动容器的缓存：一串手势里只解析一次（见 utils/scroll.ts 的性能说明）。
+  // 每串结束、或翻页之后清掉，避免拿着已经隐藏/卸载的节点做判断。
+  const scrollTargetRef = useRef<{ el: HTMLElement | null; at: number }>({ el: null, at: 0 });
 
   const handleWheel = useCallback(
     (e: React.WheelEvent) => {
@@ -799,7 +802,15 @@ export default function Island() {
       // 注意：这里**不能**因为"落在可滚动区域内"就无条件 return。
       // 之前多了一道 `if (isInsideScrollable(...)) return;`，导致设置面板滚到顶后
       // 仍然被拦下，用户永远无法从 maximal 滚回 expanded —— 就是该 bug 的根因。
-      if (canScrollableAncestorScroll(target, e.deltaY, root)) {
+      //
+      // 性能：找容器要走祖先链 + getComputedStyle，那会强制样式重算；换页动画和
+      // 主进程窗口逐帧 resize 期间逐事件做这件事会明显掉帧。所以每串手势只解析一次，
+      // 后续事件只读 scrollTop/scrollHeight。
+      const cache = scrollTargetRef.current;
+      const stale = now - cache.at > FLICK_WINDOW_MS || (cache.el !== null && !cache.el.isConnected);
+      const scrollEl = stale ? findScrollableAncestor(target, root) : cache.el;
+      scrollTargetRef.current = { el: scrollEl, at: now };
+      if (scrollEl !== null && canScrollElement(scrollEl, e.deltaY)) {
         lastContentScrollRef.current = now;
         return;
       }
@@ -817,6 +828,8 @@ export default function Island() {
         if (!flick) return;
         // 翻页后把这一串清零，避免"翻一页之后剩下的惯性再翻一页"。
         burst.acc = 0;
+        // 页面换了，原来那个滚动容器已经被隐藏/切走，缓存必须作废。
+        scrollTargetRef.current = { el: null, at: 0 };
       }
 
       const dir = dirSign;
