@@ -31,6 +31,12 @@ base64 = "0.22"
 #    只读主库会丢掉绝大多数最新通知 → 必须把 .db/-wal/-shm 三个文件一起复制
 #    到临时目录再打开副本（详见 docs/notifications-plan.md §2.2）。
 rusqlite = { version = "0.40", features = ["bundled"] }
+# HTTP 回环桥：外部应用用 POST 推进来通知
+axum = "0.7"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["limit"] }
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["full"] }
 # Windows SMTC — 直接调用 WinRT GlobalSystemMediaTransportControlsSessionManager
 # ⚠️ Foundation_Collections 必须开：GetSessions()（全量枚举会话）被
 #    #[cfg(feature = "Foundation_Collections")] 门控，缺失时会报

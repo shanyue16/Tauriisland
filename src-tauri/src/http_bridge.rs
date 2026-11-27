@@ -1,0 +1,664 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, LazyLock};
+use std::time::{SystemTime, UNIX_EPOCH, Instant};
+use tauri::Emitter;
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use tower::ServiceBuilder;
+use tower_http::limit::RequestBodyLimitLayer;
+use uuid::Uuid;
+use crate::notifications::NotificationItem;
+
+const BODY_LIMIT: usize = 1024 * 1024; // 1MB
+const RATE_LIMIT: f64 = 10.0; // requests per second
+const RATE_BURST: f64 = 20.0; // burst size
+const TTL_CLEANUP_INTERVAL_SECS: u64 = 5;
+const HTTP_ID_BASE: i64 = -(3i64 << 40);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BridgeStatus {
+    pub running: bool,
+    pub port: u16,
+    pub endpoint: String,
+    pub item_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateNotificationRequest {
+    pub source: String,
+    pub app_name: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    #[serde(default)]
+    pub ttl: Option<i64>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub action_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateNotificationResponse {
+    pub id: i64,
+    pub status: &'static str,
+    /// 仅在检测到"文本只剩问号"时出现：说明调用方在发送前就把中文编码丢了
+    /// （Windows PowerShell 5.1 的 `-Body <字符串>` 按 ISO-8859-1 编码就会这样）。
+    /// 这类损失在服务端无法还原，只能在响应里点明原因。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ErrorResponse {
+    error: String,
+}
+
+#[derive(Debug, Clone)]
+struct StoredItem {
+    item: NotificationItem,
+    expires_at: i64,
+}
+
+type IdempotencyMap = HashMap<(String, String), i64>;
+
+#[derive(Debug, Clone)]
+struct RateBucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+impl RateBucket {
+    fn new() -> Self {
+        Self {
+            tokens: RATE_BURST,
+            last_refill: Instant::now(),
+        }
+    }
+
+    fn allow(&mut self) -> bool {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_refill).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * RATE_LIMIT).min(RATE_BURST);
+        self.last_refill = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct BridgeInner {
+    items: HashMap<i64, StoredItem>,
+    idempotency: IdempotencyMap,
+    seq: AtomicI64,
+    rate: HashMap<String, RateBucket>,
+    token: String,
+    port: u16,
+}
+
+impl BridgeInner {
+    fn new(token: String, port: u16) -> Self {
+        Self {
+            items: HashMap::new(),
+            idempotency: HashMap::new(),
+            seq: AtomicI64::new(0),
+            rate: HashMap::new(),
+            token,
+            port,
+        }
+    }
+
+    fn all_items(&self) -> Vec<NotificationItem> {
+        let mut v: Vec<NotificationItem> = self.items.values().map(|s| s.item.clone()).collect();
+        v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        v
+    }
+
+    fn snapshot(&self, limit: usize) -> Vec<NotificationItem> {
+        let mut v = self.all_items();
+        v.truncate(limit);
+        v
+    }
+
+    fn remove(&mut self, id: i64) -> bool {
+        if let Some(stored) = self.items.remove(&id) {
+            if let Some(ref ext_id) = stored.item.external_id {
+                self.idempotency.remove(&(stored.item.source.clone(), ext_id.clone()));
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expire(&mut self, now: i64) -> Vec<i64> {
+        let expired: Vec<i64> = self
+            .items
+            .iter()
+            .filter(|(_, s)| s.expires_at <= now)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in &expired {
+            self.remove(*id);
+        }
+        expired
+    }
+}
+
+pub struct BridgeState {
+    inner: Arc<Mutex<BridgeInner>>,
+    app: tauri::AppHandle,
+}
+
+struct BridgeRuntime {
+    running: bool,
+    port: u16,
+    /// 这次启动时用的**首选**端口（实际端口可能因占用而 +N）。
+    /// 只用来判断「设置没变、不必重启」——重启会清空内存里的桥接通知。
+    preferred: u16,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<bool>>,
+}
+
+impl Default for BridgeRuntime {
+    fn default() -> Self {
+        Self {
+            running: false,
+            port: 0,
+            preferred: 0,
+            shutdown_tx: None,
+        }
+    }
+}
+
+static RUNTIME: LazyLock<Mutex<BridgeRuntime>> = LazyLock::new(|| Mutex::new(BridgeRuntime::default()));
+static INNER: LazyLock<Arc<Mutex<BridgeInner>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(BridgeInner::new(String::new(), 0))));
+
+type AppState = Arc<BridgeState>;
+
+fn validate_request(req: &CreateNotificationRequest, now: i64) -> Result<NotificationItem, (StatusCode, Json<ErrorResponse>)> {
+    // 长度一律按**字符**算。按字节算会让中文吃亏：一个汉字 3 字节，
+    // 卡 40 字节等于只允许 13 个汉字的应用名，正常应用名会被误判成 400。
+    let source_chars = req.source.chars().count();
+    if source_chars == 0 || source_chars > 64 {
+        return Err((StatusCode::BAD_REQUEST, Json(ErrorResponse { error: "source 长度须 1–64".into() })));
+    }
+    if !req.source.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+        return Err((StatusCode::BAD_REQUEST, Json(ErrorResponse { error: "source 只允许 [A-Za-z0-9._-]".into() })));
+    }
+    if req.app_name.trim().is_empty() || req.app_name.chars().count() > 40 {
+        return Err((StatusCode::BAD_REQUEST, Json(ErrorResponse { error: "appName 长度须 1–40".into() })));
+    }
+    if req.title.trim().is_empty() || req.title.chars().count() > 200 {
+        return Err((StatusCode::BAD_REQUEST, Json(ErrorResponse { error: "title 长度须 1–200".into() })));
+    }
+    // 超长正文按字符截断。旧写法 `req.body[..2000]` 是按**字节**切，
+    // 中文正文切在字符中间会直接 panic（整个请求线程炸掉）——必须走 char 边界。
+    let body: String = if req.body.chars().count() > 2000 {
+        req.body.chars().take(2000).collect()
+    } else {
+        req.body.clone()
+    };
+    let created_at = match req.created_at {
+        Some(t) => t.clamp(now - 86400, now + 300),
+        None => now,
+    };
+    if let Some(ref url) = req.action_url {
+        if !url.starts_with("https://") {
+            return Err((StatusCode::BAD_REQUEST, Json(ErrorResponse { error: "actionUrl 只允许 https://".into() })));
+        }
+    }
+    if let Some(ref k) = req.idempotency_key {
+        if k.chars().count() > 128 {
+            return Err((StatusCode::BAD_REQUEST, Json(ErrorResponse { error: "idempotencyKey 长度须 ≤128".into() })));
+        }
+    }
+
+    let title = req.title.replace(['\n', '\r'], " ");
+
+    Ok(NotificationItem {
+        id: 0,
+        app_id: format!("ipc:{}", req.source),
+        app_name: req.app_name.clone(),
+        title,
+        body,
+        created_at,
+        kind: "ipc".into(),
+        source: "ipc".into(),
+        external_id: req.idempotency_key.clone(),
+    })
+}
+
+fn validate_host(headers: &HeaderMap, expected_port: u16) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    let host = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ok = host == format!("127.0.0.1:{}", expected_port)
+        || host == format!("localhost:{}", expected_port);
+    if ok {
+        Ok(())
+    } else {
+        Err((StatusCode::BAD_REQUEST, Json(ErrorResponse { error: "bad host".into() })))
+    }
+}
+
+fn validate_token(headers: &HeaderMap, expected: &str) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if auth == format!("Bearer {}", expected) {
+        Ok(())
+    } else {
+        Err((StatusCode::UNAUTHORIZED, Json(ErrorResponse { error: "unauthorized".into() })))
+    }
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "ok": true, "version": 1 }))
+}
+
+/// 判断一段文本是否"只剩问号"。
+///
+/// 典型来源：Windows PowerShell 5.1 的 `Invoke-RestMethod -Body <字符串>` 会把请求体
+/// 按 ISO-8859-1 编码，任何非 ASCII 字符在**离开客户端之前**就已经变成 `?`（0x3F）。
+/// 服务端拿到的就是问号本身，没有任何信息可以还原 —— 所以只能识别出来并提示调用方。
+fn looks_lossy(value: &str) -> bool {
+    let trimmed = value.trim();
+    let mut count = 0usize;
+    for ch in trimmed.chars() {
+        if ch != '?' {
+            return false;
+        }
+        count += 1;
+        if count >= 2 {
+            return true;
+        }
+    }
+    false
+}
+
+async fn create_notification(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateNotificationRequest>,
+) -> Result<(StatusCode, Json<CreateNotificationResponse>), (StatusCode, Json<ErrorResponse>)> {
+    let (port, token) = {
+        let inner = state.inner.lock().unwrap();
+        (inner.port, inner.token.clone())
+    };
+
+    validate_host(&headers, port)?;
+    validate_token(&headers, &token)?;
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    let mut item = validate_request(&req, now)?;
+
+    let ttl = req.ttl.unwrap_or(3600).clamp(1, 86400);
+
+    // 编码丢失检测：只在真的"全是问号"时提示，不拦请求（用户可能就想发问号）。
+    let lossy: Vec<&str> = [
+        ("app_name", item.app_name.as_str()),
+        ("title", item.title.as_str()),
+        ("body", item.body.as_str()),
+    ]
+    .iter()
+    .filter(|(_, value)| looks_lossy(value))
+    .map(|(name, _)| *name)
+    .collect();
+    let warning = if lossy.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{} 只剩下 '?': 请求体里的中文很可能在客户端就被编码丢了（Windows PowerShell 5.1 的 \
+             `Invoke-RestMethod -Body <字符串>` 按 ISO-8859-1 发送，非 ASCII 字符会变成 '?'）。\
+             请改发 UTF-8 字节: `-Body ([System.Text.Encoding]::UTF8.GetBytes($json))`，\
+             或用仓库里的 scripts/push-notification.ps1（5.1 / 7 都能用）。",
+            lossy.join(" / ")
+        ))
+    };
+
+    let mut inner = state.inner.lock().unwrap();
+
+    let bucket = inner.rate.entry(req.source.clone()).or_insert_with(RateBucket::new);
+    if !bucket.allow() {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(ErrorResponse { error: "rate limit".into() }),
+        ));
+    }
+
+    if let Some(ref key) = req.idempotency_key {
+        if let Some(&existing_id) = inner.idempotency.get(&(req.source.clone(), key.clone())) {
+            let expires_at = now + ttl;
+            item.id = existing_id;
+            inner.items.insert(
+                existing_id,
+                StoredItem {
+                    item: item.clone(),
+                    expires_at,
+                },
+            );
+            let app = state.app.clone();
+            drop(inner);
+            let _ = app.emit("notifications://updated", &item);
+            return Ok((
+                StatusCode::CREATED,
+                Json(CreateNotificationResponse {
+                    id: existing_id,
+                    status: "updated",
+                    warning: warning.clone(),
+                }),
+            ));
+        }
+    }
+
+    let seq = inner.seq.fetch_add(1, Ordering::Relaxed);
+    let id = HTTP_ID_BASE - seq;
+    item.id = id;
+
+    let expires_at = now + ttl;
+    inner.items.insert(id, StoredItem { item: item.clone(), expires_at });
+
+    if let Some(ref key) = req.idempotency_key {
+        inner.idempotency.insert((req.source.clone(), key.clone()), id);
+    }
+
+    let app = state.app.clone();
+    drop(inner);
+
+    let _ = app.emit("notifications://incoming", &item);
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateNotificationResponse { id, status: "created", warning }),
+    ))
+}
+
+async fn delete_notification(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
+    let (port, token) = {
+        let inner = state.inner.lock().unwrap();
+        (inner.port, inner.token.clone())
+    };
+
+    validate_host(&headers, port)?;
+    validate_token(&headers, &token)?;
+
+    let removed = {
+        let mut inner = state.inner.lock().unwrap();
+        inner.remove(id)
+    };
+
+    if removed {
+        let app = state.app.clone();
+        let _ = app.emit("notifications://withdrawn", serde_json::json!({"id": id}));
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse { error: "not found".into() }),
+        ))
+    }
+}
+
+async fn list_notifications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<NotificationItem>>, (StatusCode, Json<ErrorResponse>)> {
+    let (port, token) = {
+        let inner = state.inner.lock().unwrap();
+        (inner.port, inner.token.clone())
+    };
+
+    validate_host(&headers, port)?;
+    validate_token(&headers, &token)?;
+
+    let items = {
+        let inner = state.inner.lock().unwrap();
+        inner.all_items()
+    };
+    Ok(Json(items))
+}
+
+fn bridge_json_path() -> Option<std::path::PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|d| std::path::Path::new(&d).join("Tauriisland").join("bridge.json"))
+}
+
+#[derive(Serialize)]
+struct BridgeJson {
+    version: u8,
+    port: u16,
+    token: String,
+    endpoint: String,
+}
+
+fn write_bridge_json(port: u16, token: &str) -> Result<(), String> {
+    let path = bridge_json_path().ok_or("LOCALAPPDATA 未设置")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
+    }
+    let data = BridgeJson {
+        version: 1,
+        port,
+        token: token.to_string(),
+        endpoint: format!("http://127.0.0.1:{}", port),
+    };
+    let json = serde_json::to_string_pretty(&data).map_err(|e| format!("序列化失败: {}", e))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json.as_bytes()).map_err(|e| format!("写临时文件失败: {}", e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("rename 失败: {}", e))?;
+    Ok(())
+}
+
+fn remove_bridge_json() {
+    if let Some(path) = bridge_json_path() {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+pub async fn set_http_bridge(
+    app: tauri::AppHandle,
+    enabled: bool,
+    port: Option<u16>,
+) -> Result<BridgeStatus, String> {
+    if !enabled {
+        shutdown().await?;
+        return Ok(status());
+    }
+
+    // 幂等：已经按同一个首选端口跑着就直接返回状态。
+    // 为什么必须先判一次：桥接通知只活在 BridgeInner（内存）里，重启服务等于全部清空；
+    // 而 set_http_bridge 会被「设置变一下」「设置卡挂载」多次调用，不能每次都重启。
+    let preferred = port.unwrap_or(32110);
+    let already_running = {
+        let rt = RUNTIME.lock().unwrap();
+        rt.running && rt.preferred == preferred
+    };
+    if already_running {
+        return Ok(status());
+    }
+
+    // 配置真的变了（或端口变了）→ 先关再按新参数起
+    let need_shutdown = {
+        let rt = RUNTIME.lock().unwrap();
+        rt.running
+    };
+    if need_shutdown {
+        shutdown().await?;
+    }
+
+    let dir = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA 未设置")?;
+    let base_dir = std::path::Path::new(&dir).join("Tauriisland");
+    std::fs::create_dir_all(&base_dir).map_err(|e| format!("创建目录失败: {}", e))?;
+
+    let (std_listener, actual_port) = try_bind_ports(preferred)?;
+    std_listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {}", e))?;
+    let listener = tokio::net::TcpListener::from_std(std_listener)
+        .map_err(|e| format!("into tokio listener: {}", e))?;
+
+    let token = Uuid::new_v4().to_string();
+
+    write_bridge_json(actual_port, &token)?;
+
+    {
+        let mut inner = INNER.lock().unwrap();
+        *inner = BridgeInner::new(token.clone(), actual_port);
+    }
+
+    let state = Arc::new(BridgeState {
+        inner: INNER.clone(),
+        app: app.clone(),
+    });
+
+    let protected = Router::new()
+        .route("/v1/notifications", post(create_notification))
+        .route("/v1/notifications", get(list_notifications))
+        // axum 0.7 的路径参数语法是 `:id`（0.8 才改成 `{id}`）。
+        // 写成 `{id}` 只会被当成字面量段，DELETE 永远 404。
+        .route("/v1/notifications/:id", delete(delete_notification))
+        .layer(ServiceBuilder::new().layer(RequestBodyLimitLayer::new(BODY_LIMIT)));
+
+    let router = Router::new()
+        .route("/health", get(health))
+        .merge(protected)
+        .with_state(state.clone());
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<bool>();
+
+    tokio::spawn(async move {
+        axum::serve(listener, router.into_make_service())
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .ok();
+    });
+
+    {
+        let mut rt = RUNTIME.lock().unwrap();
+        rt.running = true;
+        rt.port = actual_port;
+        rt.preferred = preferred;
+        rt.shutdown_tx = Some(shutdown_tx);
+    }
+
+    start_ttl_cleanup(app.clone());
+
+    let _ = app.emit("notifications://bridge-status", status());
+
+    Ok(status())
+}
+
+fn try_bind_ports(preferred: u16) -> Result<(std::net::TcpListener, u16), String> {
+    for offset in 0..10 {
+        let port = preferred.saturating_add(offset);
+        match std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))) {
+            Ok(l) => return Ok((l, port)),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(e) => return Err(format!("绑定端口 {} 失败: {}", port, e)),
+        }
+    }
+    Err(format!(
+        "端口 {}–{} 全部被占用",
+        preferred,
+        preferred + 9
+    ))
+}
+
+pub async fn shutdown() -> Result<(), String> {
+    let tx = {
+        let mut rt = RUNTIME.lock().unwrap();
+        if !rt.running {
+            return Ok(());
+        }
+        rt.running = false;
+        // 清掉首选端口，否则「关掉再开」会命中幂等分支，永远起不来
+        rt.preferred = 0;
+        rt.shutdown_tx.take()
+    };
+    if let Some(tx) = tx {
+        let _ = tx.send(true);
+    }
+    remove_bridge_json();
+    {
+        let mut inner = INNER.lock().unwrap();
+        inner.items.clear();
+        inner.idempotency.clear();
+        inner.rate.clear();
+    }
+    Ok(())
+}
+pub fn status() -> BridgeStatus {
+    let rt = RUNTIME.lock().unwrap();
+    let inner = INNER.lock().unwrap();
+    BridgeStatus {
+        running: rt.running,
+        port: rt.port,
+        endpoint: if rt.running {
+            format!("http://127.0.0.1:{}", rt.port)
+        } else {
+            String::new()
+        },
+        item_count: inner.items.len(),
+    }
+}
+
+pub fn snapshot(limit: usize) -> Vec<NotificationItem> {
+    let inner = INNER.lock().unwrap();
+    inner.snapshot(limit)
+}
+
+fn start_ttl_cleanup(app: tauri::AppHandle) {
+    let inner = INNER.clone();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(TTL_CLEANUP_INTERVAL_SECS)).await;
+
+            let running = {
+                let rt = RUNTIME.lock().unwrap();
+                rt.running
+            };
+            if !running {
+                break;
+            }
+
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+
+            let expired = {
+                let mut inner = inner.lock().unwrap();
+                inner.expire(now)
+            };
+
+            for id in expired {
+                let _ = app.emit("notifications://withdrawn", serde_json::json!({"id": id}));
+            }
+        }
+    });
+}

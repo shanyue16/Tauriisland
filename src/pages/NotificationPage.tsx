@@ -205,12 +205,17 @@ function Row({
   const { t } = useI18n();
   // 判定是否真的被截断：只有截断了才需要"展开"提示
   const hasBody = Boolean(item.body);
-  const isLong = `${item.title}${item.body}`.length > 60 || item.body.includes("\n");
+  // ⚠️ 一律先兜底再算：外部来源（HTTP 桥 / 旧数据）字段可能缺失，
+  // 这里抛 TypeError 会让 React 19 卸载整棵树 —— 岛直接变透明空窗口。
+  const safeTitle = item.title ?? "";
+  const safeBody = item.body ?? "";
+  const safeAppName = item.appName ?? "";
+  const isLong = `${safeTitle}${safeBody}`.length > 60 || safeBody.includes("\n");
   // chip 上的字符：取显示名第一个"可见"字符（跳过空白/标点开头的奇怪名字）
   const chipChar = useMemo(() => {
-    const m = item.appName.replace(/^[\s\p{P}]+/u, "");
+    const m = safeAppName.replace(/^[\s\p{P}]+/u, "");
     return (m[0] ?? "?").toUpperCase();
-  }, [item.appName]);
+  }, [safeAppName]);
 
   return (
     <div
@@ -223,7 +228,7 @@ function Row({
       }}
     >
       {/* 应用 chip：密集列表里唯一的扫读锚点（同应用永远同色） */}
-      <div style={appChipStyle(item.appName, isDark)} aria-hidden>
+      <div style={appChipStyle(safeAppName, isDark)} aria-hidden>
         {chipChar}
       </div>
 
@@ -240,7 +245,7 @@ function Row({
             className="text-[9px] shrink-0 tabular-nums"
             style={{ color: "var(--island-text-muted)", opacity: 0.75 }}
           >
-            {formatRelativeTime(item.createdAt)}
+            {formatRelativeTime(item.createdAt ?? 0)}
           </span>
         </div>
 

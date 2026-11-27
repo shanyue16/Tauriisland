@@ -228,6 +228,16 @@ export interface Settings {
    * 手动隐藏标记（MANUAL_HIDDEN）与全屏隐藏独立，全屏检测不会把快捷键藏起的岛抢回来。
    */
   hotkeyToggle: string;
+  /**
+   * HTTP 回环桥：是否启用。
+   * 启用后外部应用可通过本地 HTTP 接口推送通知到岛。
+   */
+  httpBridgeEnabled: boolean;
+  /**
+   * HTTP 回环桥端口。
+   * 默认 32110，如果该端口被占用，Rust 侧会自动尝试 32111-32119。
+   */
+  httpBridgePort: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -311,6 +321,9 @@ export const DEFAULT_SETTINGS: Settings = {
   // 全局快捷键（用户口径：ALT+Z 退出应用、ALT+C 隐藏/显示）
   hotkeyQuit: "Alt+Z",
   hotkeyToggle: "Alt+C",
+  // HTTP 回环桥：默认关闭，端口 32110
+  httpBridgeEnabled: false,
+  httpBridgePort: 32110,
 };
 
 export const ANIMATION_DURATION: Record<AnimationSpeed, number> = {

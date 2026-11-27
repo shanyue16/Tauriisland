@@ -5,6 +5,7 @@
 
 mod fullscreen;
 mod hotkeys;
+mod http_bridge;
 mod notifications;
 mod single_instance;
 mod smtc;
@@ -52,19 +53,28 @@ fn sidecar_status() -> serde_json::Value {
 
 // ── 系统通知 ────────────────────────────────────────────────
 
-/// 读取系统通知（最新在前）。
+/// 读取通知（最新在前）。
 ///
-/// 数据源是 `wpndatabase.db` 的快照解析，不是官方 UserNotificationListener
-/// （未打包应用拿不到该权限，详见 notifications.rs 模块注释）。读取要复制约
-/// 3.2MB 到临时目录，属于较重的操作，前端轮询间隔不要低于 5s。
+/// 数据源：系统通知数据库 + HTTP 回环桥（如果启用）。
+/// 数据库读取要复制约 3.2MB 到临时目录，属于较重的操作，前端轮询间隔不要低于 5s。
 ///
 /// 失败一律返回 Err(String)，前端拿到错误显示空态、不刷屏（与日历 API 同策略）。
 #[tauri::command]
 async fn get_notifications(limit: Option<usize>) -> Result<Vec<notifications::NotificationItem>, String> {
     let limit = limit.unwrap_or(20);
-    tauri::async_runtime::spawn_blocking(move || notifications::list_notifications(limit))
+    let mut db_items = tauri::async_runtime::spawn_blocking(move || notifications::list_notifications(limit))
         .await
-        .map_err(|e| format!("spawn_blocking: {}", e))?
+        .map_err(|e| format!("spawn_blocking: {}", e))??;
+    
+    // 合并 HTTP 回环桥的通知
+    let http_items = http_bridge::snapshot(limit);
+    db_items.extend(http_items);
+    
+    // 按 created_at 降序排序，取前 limit 条
+    db_items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    db_items.truncate(limit);
+    
+    Ok(db_items)
 }
 
 /// 通知库是否变化 —— 只 stat 文件，几乎免费（微秒级）。
@@ -135,6 +145,24 @@ async fn send_notification(
     builder.show().map_err(|e| format!("发送通知失败: {}", e))
 }
 
+// ── HTTP 回环桥 ─────────────────────────────────────────────
+
+/// 启动或关闭 HTTP 回环桥。前端 hydrate 后调用（不自动启动）。
+#[tauri::command]
+async fn set_http_bridge(
+    app: tauri::AppHandle,
+    enabled: bool,
+    port: Option<u16>,
+) -> Result<http_bridge::BridgeStatus, String> {
+    http_bridge::set_http_bridge(app, enabled, port).await
+}
+
+/// 查询 HTTP 回环桥状态。
+#[tauri::command]
+async fn bridge_status() -> Result<http_bridge::BridgeStatus, String> {
+    Ok(http_bridge::status())
+}
+
 // ── 全屏隐藏 ────────────────────────────────────────────────
 
 /// 同步「全屏时隐藏」开关（前端设置变化时调用；应用启动时也会推一次）。
@@ -194,6 +222,8 @@ pub fn run() {
             set_fullscreen_hide,
             commit_fullscreen_hide,
             set_hotkeys,
+            set_http_bridge,
+            bridge_status,
         ])
         .setup(move |app| {
             // 初始隐藏 → 防止窗口在 (0,0) 闪一下

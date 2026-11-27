@@ -313,6 +313,9 @@ function normalizeSettings(raw: unknown): Settings {
     // 快捷键：只保证是字符串（格式合法性交给 Rust parse_combo 判定并回报错误）
     hotkeyQuit: str(r.hotkeyQuit, d.hotkeyQuit),
     hotkeyToggle: str(r.hotkeyToggle, d.hotkeyToggle),
+    // HTTP 回环桥
+    httpBridgeEnabled: bool(r.httpBridgeEnabled, d.httpBridgeEnabled),
+    httpBridgePort: num(r.httpBridgePort, d.httpBridgePort, 1024, 65535),
   };
 }
 
@@ -358,4 +361,13 @@ export const useSettings = create<SettingsStore>((set, get) => ({
 }));
 
 // 模块被首次引入时即尝试恢复（App 会引入本 store）
-void hydrateSettings();
+/**
+ * 设置从磁盘恢复完成的信号。
+ *
+ * 给「只有拿到真实设置才有意义」的本地服务用（例如 HTTP 桥要按
+ * `settings.httpBridgeEnabled` 决定起不起）。没有它的话，那些逻辑会在恢复完成前
+ * 先按 `DEFAULT_SETTINGS` 跑一遍——默认是关的，于是重启后桥就一直是关的。
+ */
+export const settingsReady: Promise<void> = hydrateSettings().catch(() => {
+  /* 读盘失败就保持默认值，不影响运行 */
+});

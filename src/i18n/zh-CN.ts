@@ -230,6 +230,17 @@ export const zhCN: Dict = {
   "settings.notification.sound.clock-electronic": "闹铃·电子",
   "settings.notification.sound.clock-watch": "闹铃·表",
 
+  // HTTP 回环桥
+  "settings.notification.httpBridgeTitle": "本地通知接口",
+  "settings.notification.httpBridgeLabel": "启用 HTTP 回环桥",
+  "settings.notification.httpBridgeHint": "启用后外部应用可通过本地 HTTP 接口推送通知。端口固定为 {port}，token 每次启动轮换。",
+  "settings.notification.httpBridgePort": "端口",
+  "settings.notification.httpBridgeEndpoint": "接口地址",
+  "settings.notification.httpBridgeCopyToken": "复制 Token",
+  "settings.notification.httpBridgeCopied": "已复制",
+  "settings.notification.httpBridgeNoToken": "未启动",
+  "settings.notification.httpBridgeRunning": "运行中，当前 {count} 条通知",
+
   // ── 设置：关于 ──
   "settings.about.title": "关于",
   "settings.about.subtitle": "Windows 灵动岛",

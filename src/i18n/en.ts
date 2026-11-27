@@ -222,6 +222,17 @@ export const en: Dict = {
   "settings.notification.sound.clock-electronic": "Alarm · digital",
   "settings.notification.sound.clock-watch": "Alarm · watch",
 
+  // HTTP Bridge
+  "settings.notification.httpBridgeTitle": "Local Notification API",
+  "settings.notification.httpBridgeLabel": "Enable HTTP Bridge",
+  "settings.notification.httpBridgeHint": "When enabled, external apps can push notifications via local HTTP. Port is fixed at {port}, token rotates on each startup.",
+  "settings.notification.httpBridgePort": "Port",
+  "settings.notification.httpBridgeEndpoint": "Endpoint",
+  "settings.notification.httpBridgeCopyToken": "Copy Token",
+  "settings.notification.httpBridgeCopied": "Copied",
+  "settings.notification.httpBridgeNoToken": "Not running",
+  "settings.notification.httpBridgeRunning": "Running, {count} notifications",
+
   // ── Settings: About ──
   "settings.about.title": "About",
   "settings.about.subtitle": "Windows Dynamic Island",

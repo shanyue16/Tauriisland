@@ -15,6 +15,7 @@ import NotificationPage from "../pages/NotificationPage";
 import NotificationAlert from "./NotificationAlert";
 import IslandTooltip from "./IslandTooltip";
 import { fetchNotifications } from "../services/notifications";
+import { listenBridge } from "../services/bridge";
 import { isBlacklisted, type NotificationItem } from "../types/notification";
 import type { Occurrence } from "../types/schedule";
 import { startScheduleReminders } from "../services/reminderScheduler";
@@ -354,6 +355,18 @@ export default function Island() {
     [hasMusic, settings.minimalWidth, settings.mediumWidth]
   );
 
+  // HTTP 回环桥事件监听：常驻，不受页面可见性影响
+  // showAlert 通过 ref 传入，避免 effect 依赖 showAlert 导致反复重建
+  const showAlertRef = useRef(showAlert);
+  showAlertRef.current = showAlert;
+  
+  useEffect(() => {
+    const unlisten = listenBridge((item) => {
+      showAlertRef.current(item);
+    });
+    return unlisten;
+  }, []);
+
   /**
    * 日程提醒到点。
    *
@@ -391,6 +404,7 @@ export default function Island() {
         body,
         createdAt: Math.floor(Date.now() / 1000),
         kind: "toast",
+        source: "toast",
       };
 
       if (stateRef.current === "expanded" || stateRef.current === "maximal") {
@@ -1162,6 +1176,10 @@ export default function Island() {
     borderRadius: radius,
     overflow: isExpandedLayout ? "visible" : "hidden",
     background: "transparent",
+    // 岛内文字统一从这一层继承主题色。之前没有任何祖先声明 color，
+    // 于是"没写 color 的文字"会继承到 CSS 初始值 #000 —— 深色主题下就是
+    // 深底黑字（NotificationAlert 的标题曾因此变成黑字）。
+    color: "var(--island-text)",
     // 全屏收拢：整棵岛体淡出。放在 outer 而不是 inner —— outer 是岛在窗口内的唯一
     // 视觉根，它一淡就是"整块东西消失"，圆角/描边/阴影/光晕不会单独残留在屏幕上。
     //

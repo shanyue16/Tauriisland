@@ -29,10 +29,20 @@ const FILETIME_TICKS_PER_SEC: i64 = 10_000_000;
 
 // ── 数据模型 ────────────────────────────────────────────────
 
-/// 一条系统通知。
+/// 一条通知。
 ///
 /// 注意：**没有 `icon` 字段** —— 未打包应用取不到应用图标，空字段比取不到的字段诚实
 /// （plan §3.2）。
+///
+/// # id 空间（三段负数互不重叠）
+///
+/// | 来源          | id 规则                          | 量级        |
+/// |---------------|----------------------------------|-------------|
+/// | Windows 数据库 | 正整数 `Notification.Id`          | —           |
+/// | 日程提醒       | `-Date.now()`                    | ≈ -1.7e12   |
+/// | 微信（UIA）    | `-(1i64 << 40) - seq`            | ≈ -1.1e12 起 |
+/// | 飞书（UIA）    | `-(2i64 << 40) - seq`            | ≈ -2.2e12 起 |
+/// | HTTP 外部      | `-(3i64 << 40) - seq`            | ≈ -3.3e12 起 |
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct NotificationItem {
     /// `Notification.Id`
@@ -49,6 +59,13 @@ pub struct NotificationItem {
     pub created_at: i64,
     /// "toast"（预留：将来若放开 tile 会用到）
     pub kind: String,
+    /// 来源标识：`"toast"`（Windows 系统通知）、`"wechat"` / `"feishu"`（UIA）、`"ipc"`（HTTP 回环）。
+    /// 缺省为空串，由前端 `fromRaw` 兜底成 `"toast"`（旧数据向后兼容）。
+    #[serde(default)]
+    pub source: String,
+    /// 外部来源的原始 id（UIA 的会话 id、HTTP 的幂等键等），系统通知为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
 }
 
 // ── 纯函数 ─────────────────────────────────────────────────
@@ -363,6 +380,8 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
             body,
             created_at: filetime_to_unix(arrival),
             kind: "toast".to_string(),
+            source: "toast".to_string(),
+            external_id: None,
         });
     }
 

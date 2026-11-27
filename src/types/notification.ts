@@ -2,6 +2,9 @@
  * 系统通知的数据模型 —— 与 Rust 侧 `notifications::NotificationItem` 字段一一对应。
  */
 
+/** 通知来源：toast = Windows 系统通知，wechat/feishu = UIA 读取，ipc = HTTP 回环 */
+export type NotificationSource = "toast" | "wechat" | "feishu" | "ipc";
+
 export interface NotificationItem {
   /** `Notification.Id` */
   id: number;
@@ -17,6 +20,10 @@ export interface NotificationItem {
   createdAt: number;
   /** "toast" */
   kind: string;
+  /** 来源标识，缺省为 "toast"（向后兼容旧数据） */
+  source: NotificationSource;
+  /** 外部来源的原始 id（UIA 会话 id、HTTP 幂等键等），系统通知为 undefined */
+  externalId?: string;
 }
 
 /** Rust 侧 serde 用 snake_case，这里做一次映射，避免上层到处写 snake_case */
@@ -28,9 +35,14 @@ export interface RawNotificationItem {
   body: string;
   created_at: number;
   kind: string;
+  source?: string;
+  external_id?: string;
 }
 
+const VALID_SOURCES = new Set(["toast", "wechat", "feishu", "ipc"]);
+
 export function fromRaw(raw: RawNotificationItem): NotificationItem {
+  const source = raw.source && VALID_SOURCES.has(raw.source) ? raw.source : "toast";
   return {
     id: raw.id,
     appId: raw.app_id ?? "",
@@ -39,6 +51,8 @@ export function fromRaw(raw: RawNotificationItem): NotificationItem {
     body: raw.body ?? "",
     createdAt: raw.created_at ?? 0,
     kind: raw.kind ?? "toast",
+    source: source as NotificationSource,
+    externalId: raw.external_id ?? undefined,
   };
 }
 
@@ -53,8 +67,10 @@ export function fromRaw(raw: RawNotificationItem): NotificationItem {
  */
 export function isBlacklisted(item: NotificationItem, blacklist: string[]): boolean {
   if (blacklist.length === 0) return false;
-  const appId = item.appId.toLowerCase();
-  const appName = item.appName.toLowerCase();
+  // 兜底：任何来源（尤其 HTTP 桥、以及没有 source 的旧数据）字段缺失时都不能抛。
+  // 这里一旦抛 TypeError，React 19 渲染期无 boundary → 卸载整棵树，岛会变成透明空窗口。
+  const appId = (item.appId ?? "").toLowerCase();
+  const appName = (item.appName ?? "").toLowerCase();
   return blacklist.some((entry) => {
     const needle = entry.trim().toLowerCase();
     if (!needle) return false;

@@ -53,7 +53,7 @@ export default function NotificationAlert({ item, ref }: NotificationAlertProps)
             className="text-[10px] truncate"
             style={{ color: muted, letterSpacing: 0.2 }}
           >
-            {item.appName}
+            {item.appName || item.appId}
           </span>
           <span
             className="text-[10px] shrink-0 tabular-nums"
@@ -64,9 +64,12 @@ export default function NotificationAlert({ item, ref }: NotificationAlertProps)
         </div>
 
         {/* 标题：最多 3 行，超出才截断（短标题不会占满） */}
+        {/* ⚠️ 必须显式给 color：这里此前只靠继承，而 body 没有声明 color，
+            继承到的是 CSS 初始值 #000 —— 深色主题下标题就成了深底上的黑字
+            （用户反馈的"部分文本为黑色"就是这个）。 */}
         <div
           className="text-[13px] leading-[1.3] font-medium"
-          style={lineClampStyle(3)}
+          style={{ color: "var(--island-text)", ...lineClampStyle(3) }}
         >
           {item.title || t("common.noTitle")}
         </div>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { fetchNotifications } from "../services/notifications";
 import { useSettings } from "../stores/settings";
+import { useIncomingNotifications } from "../stores/incomingNotifications";
 import { isBlacklisted, type NotificationItem } from "../types/notification";
 import { formatHm } from "../utils/format";
 
@@ -54,16 +55,20 @@ export function useNotifications(options: {
     inflightRef.current = true;
     try {
       const batch = await fetcher(notificationMaxItems);
-      if (batch.length > 0) {
+      // 合并数据库列表与 incoming store（非 toast 来源）
+      const incoming = useIncomingNotifications.getState().items;
+      const merged = [...batch, ...incoming];
+      if (merged.length > 0) {
         const fresh: NotificationItem[] = [];
         setItems((prev) => {
           const byId = new Map(prev.map((it) => [it.id, it]));
-          for (const it of batch) {
+          for (const it of merged) {
             if (!seenIdsRef.current.has(it.id)) fresh.push(it);
             byId.set(it.id, it);
             seenIdsRef.current.add(it.id);
           }
-          return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
+          // createdAt 缺失时按 0 参与排序：undefined 相减得 NaN，会让整个 sort 顺序乱掉
+          return [...byId.values()].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
         });
         // 首次加载不算"新通知"（避免一进页面就弹一堆）
         if (fresh.length > 0 && seenIdsRef.current.size > fresh.length) {
