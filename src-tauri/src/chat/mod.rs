@@ -83,25 +83,54 @@ fn probe_blocking(hwnd: Option<i64>, all: bool) -> Result<Value, String> {
 }
 
 /// 选目标窗口：显式 `hwnd` 优先，否则按「微信 + 飞书」各挑一个。
+///
+/// 两个坑（实测踩到过）：
+/// 1. 不能用「标题包含」做主判据 —— 本应用自己的窗口标题里也会出现「微信」「飞书」，
+///    第一次跑就把 DSH 窗口当成了飞书主窗口。先要求**标题完全相等**，再退到包含。
+/// 2. 不能选自己进程的窗口。
 fn pick_targets(windows: &[WindowInfo], hwnd: Option<i64>) -> Vec<WindowInfo> {
     if let Some(id) = hwnd {
         return windows.iter().filter(|w| w.hwnd == id).cloned().collect();
     }
 
+    let me = std::process::id();
     let mut targets = Vec::new();
-    if let Some(wechat) = windows
-        .iter()
-        .find(|w| w.class_name.contains("QWindowIcon") && w.title.contains("微信"))
-    {
-        targets.push(wechat.clone());
+
+    if let Some(wechat) = best_window(windows, |w| {
+        w.pid != me && w.class_name.contains("QWindowIcon") && w.title == "微信"
+    })
+    .or_else(|| {
+        best_window(windows, |w| {
+            w.pid != me && w.class_name.contains("QWindowIcon") && w.title.contains("微信")
+        })
+    }) {
+        targets.push(wechat);
     }
-    if let Some(feishu) = windows
-        .iter()
-        .find(|w| w.class_name == "Chrome_WidgetWin_1" && w.title.contains("飞书"))
-    {
-        targets.push(feishu.clone());
+
+    if let Some(feishu) = best_window(windows, |w| {
+        w.pid != me && w.class_name == "Chrome_WidgetWin_1" && w.title == "飞书"
+    })
+    .or_else(|| {
+        best_window(windows, |w| {
+            w.pid != me && w.class_name == "Chrome_WidgetWin_1" && w.title.starts_with("飞书")
+        })
+    }) {
+        targets.push(feishu);
     }
+
     targets
+}
+
+/// 满足条件的窗口里取面积最大的那个（同标题可能有隐藏的旧壳）。
+fn best_window<F>(windows: &[WindowInfo], matches: F) -> Option<WindowInfo>
+where
+    F: Fn(&WindowInfo) -> bool,
+{
+    windows
+        .iter()
+        .filter(|w| matches(w))
+        .max_by_key(|w| w.width() * w.height())
+        .cloned()
 }
 
 fn window_json(w: &WindowInfo) -> Value {
@@ -175,4 +204,52 @@ fn probe_one(automation: &windows::Win32::UI::Accessibility::IUIAutomation, win:
         "wechat_cells_alternates": alternates,
         "text_segments": query_json(texts),
     }))
+}
+
+// ── 自测：不开 devtools 也能验证 ─────────────────────────────
+//
+// 在**普通终端**里跑（沙箱里 UIA 跨进程树遍历被阻断，只会拿到 0）：
+//
+//   cargo test --manifest-path src-tauri\Cargo.toml --lib chat:: -- --ignored --nocapture
+//
+// 报告同时落到 Temp/chat-probe.json，可以直接用编辑器打开看行文本。
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    fn write_report(report: &Value) -> std::path::PathBuf {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Temp")
+            .join("chat-probe.json");
+        let json = serde_json::to_string_pretty(report).expect("报告序列化失败");
+        std::fs::write(&path, json).expect("报告写文件失败");
+        path
+    }
+
+    #[test]
+    #[ignore = "需要普通终端（Medium 完整性）：沙箱里 UIA 跨进程树遍历被阻断，计数恒为 0"]
+    fn dump_probe_report_to_temp() {
+        let report = probe_blocking(None, false).expect("探针失败");
+        let path = write_report(&report);
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        println!("\n报告已写入 {}", path.display());
+    }
+
+    /// 阳性对照：不可能存在的类名必须是 0。这条在沙箱里也成立，
+    /// 所以它能当「UIA 客户端本身没坏」的冒烟测试。
+    #[test]
+    fn impossible_class_stays_zero() {
+        let report = probe_blocking(None, false).expect("探针失败");
+        let targets = report["targets"].as_array().cloned().unwrap_or_default();
+        if targets.is_empty() {
+            eprintln!("跳过：当前没有微信/飞书窗口");
+            return;
+        }
+        for target in targets {
+            let total = target["control_impossible_class"]["total"].as_u64().unwrap_or(1);
+            assert_eq!(total, 0, "{}: 不可能存在的类名命中了，其它计数全部作废", target["title"]);
+        }
+    }
 }
