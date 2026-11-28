@@ -271,6 +271,7 @@ export const en: Dict = {
   "settings.about.version": "Version {version}",
   "settings.about.description": "A Dynamic Island-style app that lives at the top of your Windows desktop. Inspired by Apple's Dynamic Island, it offers floating pill and docked corner modes, aggregating time, notifications, music playback, and system status.",
   "settings.about.stack": "Stack: Tauri 2 · React 19 · TypeScript · Tailwind CSS 4",
+  "settings.about.license": "License: AGPL-3.0 (GNU Affero General Public License)",
 
   // ── Time page ──
   "time.weekday.0": "Sunday",

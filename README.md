@@ -9,7 +9,7 @@
 ![platform](https://img.shields.io/badge/platform-Windows-0078D4)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB)
 ![React](https://img.shields.io/badge/React-19-61DAFB)
-![license](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange)
+![license](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 [下载最新版](https://github.com/shanyue16/Tauriisland/releases/latest)
 
@@ -31,6 +31,16 @@
 | 设置（maximal） | 在展开态继续下滚 | 完整设置面板 |
 
 全屏看视频、放映 PPT 时胶囊自动隐藏，退出全屏自动回来（默认开启，隐藏动画三选一）。
+
+## 截图
+
+| 失焦（浅色） | 悬浮 · 音乐（深色） | 展开 · 日程（深色） |
+|---|---|---|
+| ![](docs/images/minimal-idle-light.png) | ![](docs/images/medium-music-dark.png) | ![](docs/images/expanded-schedule-dark.png) |
+| **展开 · 日历（浅色）** | **设置面板（浅色）** | **设置窗口（深色）** |
+| ![](docs/images/expanded-calendar-light.png) | ![](docs/images/settings-panel-light.png) | ![](docs/images/settings-window-dark.png) |
+
+四态 × 深浅色共 23 张，见 [展示图](docs/screenshots.md)。
 
 ## 功能
 
@@ -71,6 +81,8 @@
 - 可发送测试通知（用于确认提醒链路是否正常）
 - 长文本可点击展开全文；本轮"清除"只影响列表显示，**不会删除系统通知中心里的通知**
 - **HTTP 回环桥**：外部应用可通过本地 HTTP 接口推送通知到岛（详见[接入说明](#http-回环桥接入)）
+- **聊天应用**（可选，默认开）：用 UI Automation 读微信 / 飞书 的会话列表，**只在未读数上涨时**弹卡；
+  微信收进托盘后只提示「N 条新消息」，飞书可显示会话名 + 标签 + 摘要（详见[聊天应用接入](docs/chat-notifications.md)）
 
 **声音**
 - 通知音与闹钟音分开选择，内置 4 + 4 个音色，可试听
@@ -94,7 +106,8 @@
 
 > 目前只提供 NSIS 安装包（不出 MSI）。
 
-> **使用范围**：本项目按非商业许可发布 —— 个人、学习研究与非营利/教育机构可免费使用，**商业用途需另行取得授权**（详见 [许可](#许可)）。
+> **授权**：本项目以 **AGPL-3.0** 发布 —— 可自由使用、修改、分发（含商用），但**分发修改版时必须同样开源**；  
+> 如果你把它作为网络服务提供给他人，也要向用户提供对应源码（详见 [许可](#许可)）。
 
 ## 从源码构建
 
@@ -433,8 +446,13 @@ src-tauri/               后端（Rust）
   src/fullscreen.rs      全屏检测与自动隐藏
   src/hotkeys.rs         全局快捷键（RegisterHotKey）
   capabilities/          网络与权限白名单
+  src/assets/logo.png    品牌标志（关于页用）
+  src-tauri/icons/       应用图标：ico / icns / Windows Store 各尺寸
+  src-tauri/src/icons.rs 系统通知的应用图标解析（AUMID → data URL）
+  src-tauri/src/chat/    微信 / 飞书 会话读取（UI Automation）
 public/sounds/           内置通知音与闹钟音
-docs/                    设计稿与功能说明
+docs/                    设计稿、功能说明与展示图
+  images/                README 与文档引用的截图
 ```
 
 ## 文档
@@ -444,20 +462,24 @@ docs/                    设计稿与功能说明
 - [日程与提醒](docs/schedule-reminders.md) —— 数据模型、重复规则、单次例外、`.ics` 映射与提醒语义（改这部分前先读）
 - [音乐页版式稿](docs/music-layout.html) —— 单文件可交互，改版式前可先在浏览器里调数值
 - [动态岛设计稿](docs/superpowers/specs/2026-10-06-dynamic-island-design.md)
+- [聊天应用接入](docs/chat-notifications.md) —— 微信 / 飞书怎么读、托盘态限制、两个开关的语义
+- [图标与品牌](docs/icons-and-branding.md) —— logo 源文件、各尺寸导出、换图流程
+- [展示图](docs/screenshots.md) —— 四态 × 深浅色完整截图
+- [文档索引](docs/README.md) —— 全部文档一览
 
 ## 许可
 
-按 **[PolyForm Noncommercial License 1.0.0](LICENSE)** 授权，**仅限非商业用途**。
+按 **[GNU Affero General Public License v3.0](LICENSE)**（AGPL-3.0）授权，是 **OSI 认可的开源协议**。
 
 | | |
 |---|---|
-| ✅ 免费使用 | 个人使用、学习与研究、业余项目；慈善机构、教育机构、公共研究机构、公共安全与卫生机构、环保组织、政府机构（不论经费来源） |
-| ✅ 可以修改 | 允许修改，也允许在非商业前提下再分发 |
-| 📌 必须保留 | 署名、`LICENSE` 文件全文、以及下面的 `Required Notice` 声明 |
-| ❌ 需另行授权 | 任何商业用途：用于商业产品、对外提供服务、以营利为目的分发 |
+| ✅ 可以使用 | 个人、公司、商业项目都可以用，**不收费**、不需要授权 |
+| ✅ 可以修改 | 可以随意改、私有化改造 |
+| ✅ 可以分发 | 可以二次分发，允许收费（提供支持/打包服务） |
+| 📌 必须开源 | **分发修改版时必须附上完整源码**，并同样以 AGPL-3.0 授权 |
+| 📌 必须保留 | 版权声明与协议全文，修改过的文件要标注「已修改」 |
+| 📌 网络服务也要开源 | 改了它并作为**网络服务**给他人用时，必须向用户提供对应源码（AGPL 相比 GPL 的额外要求） |
 
-需要商业授权或对授权范围有疑问，请开 [Issue](https://github.com/shanyue16/Tauriisland/issues)。
+Copyright (c) 2026 shanyue16 · <https://github.com/shanyue16/Tauriisland>
 
-> Required Notice: Copyright (c) 2026 shanyue16 (https://github.com/shanyue16/Tauriisland)
-
-> 因为限制了使用领域，本项目**不属于 OSI 定义的开源软件**（属于 source-available）。
+> 协议全文见仓库根目录的 [LICENSE](LICENSE)。

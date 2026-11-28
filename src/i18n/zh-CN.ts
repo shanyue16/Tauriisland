@@ -279,6 +279,7 @@ export const zhCN: Dict = {
   "settings.about.description":
     "一个运行在 Windows 桌面顶部的灵动岛应用，参考 Apple Dynamic Island 设计，提供悬浮胶囊和贴边挂角两种形态，聚合时间、通知、音乐播放、系统状态等信息。",
   "settings.about.stack": "技术栈：Tauri 2 · React 19 · TypeScript · Tailwind CSS 4",
+  "settings.about.license": "开源协议：AGPL-3.0（GNU Affero 通用公共许可证）",
 
   // ── 时间页 ──
   "time.weekday.0": "星期日",

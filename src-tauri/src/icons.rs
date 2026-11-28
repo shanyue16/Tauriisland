@@ -14,6 +14,7 @@
 //! 版式自然回退，不留空框。exe/dll 形态的 `IconUri` 目前跳过（要 shell + WIC 才能转 PNG）。
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use base64::Engine as _;
 use windows::core::PCWSTR;
@@ -59,6 +60,23 @@ pub fn for_toast(aumid: &str, db_icon_uri: &str) -> Option<String> {
     }
 
     icon_from_apps_folder(aumid)
+}
+
+/// Tauriisland **自己**的图标（本应用发出去的通知用）。
+///
+/// 本应用不注册 AUMID、也不往通知库写 `HandlerAssets`，三级回退对它一律落空，
+/// 于是岛自己的提醒卡（日程 / 闹钟 / 测试通知）会没有图标。这里直接内嵌
+/// 打包进 exe 的那张 128×128，判定只看 AUMID 里有没有 `tauriisland`
+/// （Tauri 默认把 bundle identifier `com.tauriisland.app` 当 AUMID）。
+static SELF_ICON: LazyLock<String> =
+    LazyLock::new(|| data_url(include_bytes!("../icons/apps/tauriisland.png")));
+
+pub fn for_self_app(app_id: &str) -> Option<String> {
+    if app_id.to_ascii_lowercase().contains("tauriisland") {
+        Some(SELF_ICON.clone())
+    } else {
+        None
+    }
 }
 
 fn resolve_and_load(uri: &str, aumid: &str) -> Option<String> {
@@ -573,6 +591,17 @@ fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_icon_is_recognised_by_bundle_id() {
+        // Tauri 把 bundle identifier 当 AUMID；大小写与前后缀都要能命中。
+        for id in ["com.tauriisland.app", "Tauriisland", "TAURIISLAND.exe"] {
+            let url = for_self_app(id).unwrap_or_else(|| panic!("{id} 应当命中自有图标"));
+            assert!(url.starts_with("data:image/png;base64,"), "必须是真 PNG 的 data URL");
+        }
+        assert!(for_self_app("com.tencent.xinWeChat").is_none());
+        assert!(for_self_app("").is_none());
+    }
 
     #[test]
     fn file_url_is_decoded() {

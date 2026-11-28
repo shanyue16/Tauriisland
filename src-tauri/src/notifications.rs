@@ -395,7 +395,8 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
             let app_name = friendly_name(&app_id, &payload);
             // 图标：DB 里的 IconUri 优先，取不到再查 AUMID 注册表项；都没有就留空
             // （前端不带图标位，版式自然回退成没有图标的样子）。
-            let icon = crate::icons::for_toast(&app_id, &icon_uri);
+            let icon = crate::icons::for_toast(&app_id, &icon_uri)
+        .or_else(|| crate::icons::for_self_app(&app_id));
 
             items.push(NotificationItem {
                 id,

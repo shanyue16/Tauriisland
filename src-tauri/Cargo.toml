@@ -2,7 +2,9 @@
 name = "tauriisland"
 version = "26.10.1801"
 description = "A Dynamic Island for Windows"
-authors = ["you"]
+authors = ["shanyue16"]
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/shanyue16/Tauriisland"
 edition = "2021"
 
 [lib]

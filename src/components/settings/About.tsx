@@ -1,3 +1,4 @@
+import logo from "../../assets/logo.png";
 import { useI18n } from "../../i18n";
 
 export default function About() {
@@ -8,10 +9,11 @@ export default function About() {
 
       <div className="flex flex-col items-center py-4">
         <div
-          className="w-14 h-14 rounded-2xl flex items-center justify-center mb-3"
+          className="w-20 h-14 rounded-2xl flex items-center justify-center mb-3 overflow-hidden"
           style={{ background: "var(--surface-2)" }}
         >
-          <span className="text-2xl">🏝️</span>
+          {/* 品牌标志是横长的胶囊（约 2.2:1），放进扁一点的方框里按宽度铺满即可 */}
+          <img src={logo} alt="Tauriisland" className="w-[68px] h-14 object-contain" />
         </div>
         <div className="text-[14px] font-semibold">Tauriisland</div>
         <div className="text-[11px] opacity-50 mt-1">{t("settings.about.subtitle")}</div>
@@ -27,6 +29,10 @@ export default function About() {
 
       <div className="text-[10px] opacity-40 text-center">
         {t("settings.about.stack")}
+      </div>
+
+      <div className="text-[10px] opacity-40 text-center">
+        {t("settings.about.license")}
       </div>
     </div>
   );
