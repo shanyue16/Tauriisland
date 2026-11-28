@@ -246,6 +246,33 @@ export interface Settings {
    * 默认 32110，如果该端口被占用，Rust 侧会自动尝试 32111-32119。
    */
   httpBridgePort: number;
+  /**
+   * 飞书消息接入：是否启用。
+   *
+   * 开启后 Rust 侧每秒读一遍飞书主窗口的会话列表（UIA，`a11y_feed_card_item`），
+   * 未读数上升才发提醒。标签（外部 / 机器人 / 官方 / 全员）会放在正文最前面。
+   */
+  notifyFeishu: boolean;
+  /**
+   * 微信消息接入：是否启用。
+   *
+   * 开启后 Rust 侧每秒读一遍微信会话列表（UIA，`mmui::ChatSessionCell`），
+   * 未读数上升才发提醒；微信在前台或弹着对话框时只同步、不提醒。
+   *
+   * 注意：微信的 UIA 树是「被激活过一次」之后才构建的。本次开机没打开过微信时
+   * 读不到任何内容 —— 那种情况见 {@link autoPrimeWeChat}。
+   */
+  notifyWeChat: boolean;
+  /**
+   * 微信读不到时自动激活一次（A 方案，默认关）。
+   *
+   * 打开后，本次进程里若微信会话列表为空，会 `SW_SHOW` + `SetForegroundWindow`
+   * 把微信激活一次（约 3.5 s，会短暂抢一次焦点），起树后把前台还给原来的窗口、
+   * 原本在托盘的再藏回托盘。此后微信常驻发布树，收进托盘也仍然可读。
+   *
+   * 关掉时（B 方案，默认）只发一条「请打开一次微信」的状态提示，不碰窗口。
+   */
+  autoPrimeWeChat: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -334,6 +361,10 @@ export const DEFAULT_SETTINGS: Settings = {
   // HTTP 回环桥：默认关闭，端口 32110
   httpBridgeEnabled: false,
   httpBridgePort: 32110,
+  // 聊天应用（UIA 读会话列表）：两个来源默认都开，自动激活默认关（不抢焦点）
+  notifyFeishu: true,
+  notifyWeChat: true,
+  autoPrimeWeChat: false,
 };
 
 export const ANIMATION_DURATION: Record<AnimationSpeed, number> = {

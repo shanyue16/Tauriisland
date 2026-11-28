@@ -3,8 +3,9 @@
 //! 阶段划分（见交接文档 `Temp/handoffs/handoff-chat-uia.md` §8.5）：
 //! - **Phase 1（已完成）**：`uia.rs` 底座 + `chat_probe` 现场取证命令；
 //! - **Phase 2（已完成）**：`wechat.rs` —— `mmui::ChatSessionCell` 行 + 未读数上升才提醒；
-//! - Phase 3：`feishu.rs` —— 主窗口 `message-section-chat` 增量；
-//! - Phase 4：接 `push_external` / `set_chat_watch` / 设置项。
+//! - **Phase 3（已完成）**：`feishu.rs` —— `a11y_feed_card_item` 分段解析；
+//! - **Phase 4（已完成）**：本文件下半部分 —— 1 s 轮询线程、`push_external` 发卡、
+//!   `set_chat_watch` / `set_chat_autoprime` 开关、微信忙碌状态抑制与 A 方案自动激活。
 //!
 //! `chat_probe` 是保留在 app 里的探针：以后现场排查不用再单开一个 crate，
 //! 直接 `invoke("chat_probe")` 就能拿到窗口清单与各查询的计数、耗时、前几行文本。
@@ -210,6 +211,363 @@ fn probe_one(automation: &windows::Win32::UI::Accessibility::IUIAutomation, win:
         "wechat_cells_alternates": alternates,
         "text_segments": query_json(texts),
     }))
+}
+
+// ── 常驻监听（Phase 4）──────────────────────────────────────
+//
+// 两个来源各占一条线程（UIA 客户端进程内串行，靠 `uia::on_uia_thread` 里的
+// `UIA_LOCK` 保证不并发撞 E_FAIL）。线程每 1 s 醒一次，自己看开关，
+// 所以开关变化不需要重启线程 —— 前端改一下 `set_chat_watch` 就生效。
+
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter};
+
+use crate::http_bridge;
+use crate::notifications::NotificationItem;
+
+/// 微信的 id 空间（见 `notifications.rs` 顶部表格）。
+pub const WECHAT_ID_BASE: i64 = -(1i64 << 40);
+/// 飞书的 id 空间。
+pub const FEISHU_ID_BASE: i64 = -(2i64 << 40);
+
+/// 一条聊天提醒在岛里留多久。比 HTTP 的默认 1h 短：聊天气泡的价值就在「刚来」。
+const NOTICE_TTL_SECS: i64 = 1800;
+
+/// 轮询间隔。用户定的 1 s —— UIA 一次遍历 11–35 ms，代价可忽略。
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// 自动激活最多等多久。实测从激活到读到 11 行约 3.5 s，留一倍余量。
+const PRIME_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// 三个开关。默认值与前端 `DEFAULT_SETTINGS` 一致（两个来源都开、不自动激活），
+/// 前端设置加载完会再下发一次纠正。
+#[derive(Clone, Copy, Debug)]
+pub struct Switches {
+    pub wechat: bool,
+    pub feishu: bool,
+    /// A 方案：读不到微信时自动激活它一次（会短暂抢焦点）。
+    pub auto_prime: bool,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Self {
+            wechat: true,
+            feishu: true,
+            auto_prime: false,
+        }
+    }
+}
+
+static SWITCHES: LazyLock<Mutex<Switches>> = LazyLock::new(|| Mutex::new(Switches::default()));
+
+pub fn switches() -> Switches {
+    *SWITCHES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn enabled(kind: &str) -> bool {
+    let s = switches();
+    match kind {
+        "wechat" => s.wechat,
+        "feishu" => s.feishu,
+        _ => false,
+    }
+}
+
+/// 打开/关闭某个来源。`kind` 只认 `"wechat"` / `"feishu"`。
+pub fn set_enabled(kind: &str, enabled: bool) {
+    let mut s = SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+    match kind {
+        "wechat" => s.wechat = enabled,
+        "feishu" => s.feishu = enabled,
+        other => eprintln!("[chat] 未知来源 {other}，忽略"),
+    }
+}
+
+pub fn set_auto_prime(enabled: bool) {
+    SWITCHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .auto_prime = enabled;
+}
+
+/// 起两条常驻线程（`setup` 里调用一次）。
+pub fn spawn_all(app: AppHandle) {
+    spawn_named("chat-wechat", {
+        let app = app.clone();
+        move || watch_wechat(&app)
+    });
+    spawn_named("chat-feishu", move || watch_feishu(&app));
+}
+
+fn spawn_named(name: &str, job: impl FnOnce() + Send + 'static) {
+    let spawned = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(job);
+    if let Err(err) = spawned {
+        eprintln!("[chat] 起线程 {name} 失败: {err}");
+    }
+}
+
+/// 微信：读会话列表 → 差分 → 发卡。用户在看微信（或弹着对话框）时只同步基线。
+fn watch_wechat(app: &AppHandle) {
+    let mut delta = wechat::Watcher::new();
+    // A 方案的「本进程已试过一次」标记：自动激活只做一次，失败也不反复抢焦点。
+    let mut prime_attempted = false;
+    // 边沿触发：只在「读不到 → 读不到」的第一次发一次状态事件，避免每秒刷一条。
+    let mut reported_needs_prime = false;
+
+    loop {
+        std::thread::sleep(POLL_INTERVAL);
+        if !enabled("wechat") {
+            continue;
+        }
+
+        let busy = wechat::busy_state();
+
+        match wechat::snapshot() {
+            Ok(rows) if !rows.is_empty() => {
+                if reported_needs_prime {
+                    reported_needs_prime = false;
+                    emit_status(app, "wechat", "ok", Some(rows.len()));
+                }
+
+                // 无论发不发提醒，都要把基线推进一步 —— 否则「前台时看过的消息」
+                // 会在下次切走后被当成新消息补发一遍。
+                let events = delta.observe(rows);
+                if busy.suppresses_notice() || events.is_empty() {
+                    continue;
+                }
+                for event in events {
+                    let item = wechat_notice(&event.row);
+                    http_bridge::push_external(app, WECHAT_ID_BASE, item, NOTICE_TTL_SECS);
+                }
+            }
+            other => {
+                // 树是空的：微信本次开机还没被激活过（交接文档 §9 实测）。
+                if !prime_attempted && switches().auto_prime {
+                    prime_attempted = true;
+                    match wechat::prime(PRIME_TIMEOUT) {
+                        Ok(outcome) => {
+                            reported_needs_prime = false;
+                            println!(
+                                "[chat] 自动激活微信成功：{} 行，{} ms，{}",
+                                outcome.rows,
+                                outcome.elapsed_ms,
+                                if outcome.hidden_after { "已藏回托盘" } else { "保持可见" }
+                            );
+                        }
+                        Err(err) => {
+                            eprintln!("[chat] 自动激活微信失败: {err}");
+                            reported_needs_prime = true;
+                            emit_status(app, "wechat", "needs_priming", None);
+                        }
+                    }
+                    continue;
+                }
+
+                if !reported_needs_prime {
+                    reported_needs_prime = true;
+                    emit_status(app, "wechat", "needs_priming", None);
+                }
+                if let Err(err) = other {
+                    // 窗口没了或 COM 抖动：下一轮再试，不刷屏。
+                    eprintln!("[chat] 读微信失败: {err}");
+                }
+            }
+        }
+    }
+}
+
+/// 飞书：读会话列表 → 差分 → 发卡。飞书没有可靠的「用户正在看」判据
+/// （它的主窗口一直存在且常驻前台切换），所以不做忙碌抑制。
+fn watch_feishu(app: &AppHandle) {
+    let mut delta = feishu::Watcher::new();
+    let mut last_error: Option<String> = None;
+
+    loop {
+        std::thread::sleep(POLL_INTERVAL);
+        if !enabled("feishu") {
+            continue;
+        }
+
+        match feishu::snapshot() {
+            Ok(rows) => {
+                last_error = None;
+                for event in delta.observe(rows) {
+                    let item = feishu_notice(&event.row);
+                    http_bridge::push_external(app, FEISHU_ID_BASE, item, NOTICE_TTL_SECS);
+                }
+            }
+            Err(err) => {
+                // 只报第一次，飞书没开时不要每秒刷一屏。
+                if last_error.as_deref() != Some(err.as_str()) {
+                    eprintln!("[chat] 读飞书失败: {err}");
+                    last_error = Some(err);
+                }
+            }
+        }
+    }
+}
+
+fn emit_status(app: &AppHandle, kind: &str, state: &str, rows: Option<usize>) {
+    let _ = app.emit(
+        "chat://status",
+        serde_json::json!({ "kind": kind, "state": state, "rows": rows }),
+    );
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 微信的一行 → 一条待发通知。
+///
+/// 正文优先用摘要；摘要为空（只有媒体占位或纯未读）时退回时间，避免空卡片。
+fn wechat_notice(row: &wechat::ChatRow) -> NotificationItem {
+    let body = if row.preview.trim().is_empty() {
+        row.time.clone()
+    } else {
+        row.preview.clone()
+    };
+    NotificationItem {
+        id: 0,
+        app_id: format!("uia:wechat:{}", row.key),
+        app_name: "微信".into(),
+        title: row.title.clone(),
+        body,
+        created_at: unix_now(),
+        kind: "chat".into(),
+        source: "wechat".into(),
+        external_id: Some(row.key.clone()),
+        icon: None,
+    }
+}
+
+/// 飞书的一行 → 一条待发通知。标签（外部 / 机器人 / 官方…）放在正文最前面。
+fn feishu_notice(row: &feishu::FeishuRow) -> NotificationItem {
+    let mut body = row.preview.clone();
+    if !row.tag.trim().is_empty() {
+        body = if body.trim().is_empty() {
+            format!("[{}]", row.tag)
+        } else {
+            format!("[{}] {}", row.tag, body)
+        };
+    }
+    if body.trim().is_empty() {
+        body = row.time.clone();
+    }
+    NotificationItem {
+        id: 0,
+        app_id: format!("uia:feishu:{}", row.key),
+        app_name: "飞书".into(),
+        title: row.title.clone(),
+        body,
+        created_at: unix_now(),
+        kind: "chat".into(),
+        source: "feishu".into(),
+        external_id: Some(row.key.clone()),
+        icon: None,
+    }
+}
+
+// ── 自测：通知条目的组装（纯函数，不需要窗口） ──────────────
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn wechat_notice_keeps_preview_and_key() {
+        let row = wechat::ChatRow {
+            key: "session_item_资源汇交流群1⃣️5".into(),
+            title: "资源汇交流群1⃣️5".into(),
+            automation_id: "session_item_资源汇交流群1⃣️5".into(),
+            unread: 4,
+            muted: false,
+            pinned: false,
+            at_me: false,
+            time: "13:34".into(),
+            preview: "清喜官网：sucaizy.com: [图片]".into(),
+        };
+        let item = wechat_notice(&row);
+        assert_eq!(item.source, "wechat");
+        assert_eq!(item.app_name, "微信");
+        assert_eq!(item.title, "资源汇交流群1⃣️5");
+        assert_eq!(item.body, "清喜官网：sucaizy.com: [图片]");
+        assert_eq!(item.external_id.as_deref(), Some(row.key.as_str()));
+        assert_eq!(item.kind, "chat");
+    }
+
+    #[test]
+    fn wechat_notice_falls_back_to_time() {
+        let row = wechat::ChatRow {
+            key: "k".into(),
+            title: "小c羊毛通知群16".into(),
+            automation_id: String::new(),
+            unread: 0,
+            muted: false,
+            pinned: false,
+            at_me: false,
+            time: "13:27".into(),
+            preview: "   ".into(),
+        };
+        assert_eq!(wechat_notice(&row).body, "13:27");
+    }
+
+    #[test]
+    fn feishu_notice_prefixes_tag() {
+        let row = feishu::FeishuRow {
+            key: "用户994557#1".into(),
+            title: "用户994557".into(),
+            tag: "外部".into(),
+            preview: "ghhh".into(),
+            time: "11:13".into(),
+            unread: 1,
+            muted: false,
+        };
+        let item = feishu_notice(&row);
+        assert_eq!(item.source, "feishu");
+        assert_eq!(item.app_name, "飞书");
+        assert_eq!(item.body, "[外部] ghhh");
+        assert_eq!(item.external_id.as_deref(), Some("用户994557#1"));
+    }
+
+    #[test]
+    fn feishu_notice_without_tag_keeps_preview() {
+        let row = feishu::FeishuRow {
+            key: "k".into(),
+            title: "云文档助手".into(),
+            tag: String::new(),
+            preview: "新文档已生成".into(),
+            time: "00:29".into(),
+            unread: 2,
+            muted: false,
+        };
+        assert_eq!(feishu_notice(&row).body, "新文档已生成");
+    }
+
+    #[test]
+    fn switches_round_trip() {
+        // 默认值要与前端 DEFAULT_SETTINGS 一致：两个来源都开、不自动激活。
+        let initial = Switches::default();
+        assert!(initial.wechat && initial.feishu && !initial.auto_prime);
+
+        set_enabled("wechat", false);
+        assert!(!enabled("wechat"));
+        assert!(enabled("feishu"));
+        set_enabled("wechat", true);
+        assert!(enabled("wechat"));
+
+        set_auto_prime(true);
+        assert!(switches().auto_prime);
+        set_auto_prime(false);
+    }
 }
 
 // ── 自测：不开 devtools 也能验证 ─────────────────────────────

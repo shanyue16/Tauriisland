@@ -16,7 +16,14 @@
 #![allow(dead_code)]
 
 use serde::Serialize;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::IUIAutomation;
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
+    SetForegroundWindow, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SW_HIDE, SW_SHOW,
+    WS_EX_DLGMODALFRAME,
+};
 
 use super::uia::{self, WindowInfo};
 
@@ -321,9 +328,186 @@ pub fn snapshot() -> Result<Vec<ChatRow>, String> {
     uia::on_uia_thread(move |automation| read_rows(automation, &win))
 }
 
+// ── 忙碌状态（前台 / 对话框）────────────────────────────────
+
+/// 微信现在是不是「用户就在看」，以及有没有模态框挡着。
+///
+/// 与 Atrium `QueryWeChatBusyState`（`wechat_source.cpp:156-193`）同一套判定：
+/// - `Dialog`：该进程有可见的 `#32770` 对话框、带 `WS_EX_DLGMODALFRAME` 的弹窗，
+///   或主窗口被禁用（弹模态时 Qt 会禁用父窗口）；
+/// - `ForegroundShown` / `Foreground`：前台窗口（或其 owner、根 owner）属于微信进程；
+/// - `None`：都不满足，正常判新。
+///
+/// 前三种都要**只同步基线、不发提醒** —— 用户正盯着微信时，岛再弹一张卡是噪音。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusyState {
+    None,
+    Foreground,
+    ForegroundShown,
+    Dialog,
+}
+
+impl BusyState {
+    /// 该状态下是否应压掉提醒（只更新基线）。
+    pub fn suppresses_notice(self) -> bool {
+        !matches!(self, BusyState::None)
+    }
+}
+
+fn pid_of(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid
+}
+
+/// 读一次微信的忙碌状态（纯 Win32，不走 UIA，代价是几百微秒）。
+pub fn busy_state() -> BusyState {
+    let Some(main) = find_window() else {
+        return BusyState::None;
+    };
+    let pid = main.pid;
+
+    let mut dialog = false;
+    let mut has_main = false;
+
+    for win in uia::enum_windows().into_iter().filter(|w| w.visible) {
+        let hwnd = win.hwnd();
+        let own_pid = win.pid == pid;
+        let owner = unsafe { GetWindow(hwnd, GW_OWNER) }.ok();
+        let owner_pid = owner.map(pid_of).unwrap_or(0);
+
+        if let Some(owner) = owner {
+            if own_pid || owner_pid == pid {
+                // `GetWindowLongW` 返回 i32，`WS_EX_DLGMODALFRAME` 是 u32 位标，
+                // 得先转成 u32 再按位与（直接 `&` 会报 `i32 & WINDOW_EX_STYLE`）。
+                let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+                let modal_frame = ex_style & WS_EX_DLGMODALFRAME.0 != 0;
+                if win.class_name == "#32770"
+                    || !unsafe { IsWindowEnabled(owner) }.as_bool()
+                    || modal_frame
+                {
+                    dialog = true;
+                    break;
+                }
+            }
+        } else if own_pid && win.class_name.contains("QWindowIcon") {
+            if !win.enabled {
+                dialog = true;
+                break;
+            }
+            has_main = true;
+        }
+    }
+
+    if dialog {
+        return BusyState::Dialog;
+    }
+
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_invalid() {
+        let fg_pid = pid_of(fg);
+        let owner_pid = unsafe { GetWindow(fg, GW_OWNER) }.map(pid_of).unwrap_or(0);
+        let root_pid = {
+            let root = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
+            if root.is_invalid() {
+                0
+            } else {
+                pid_of(root)
+            }
+        };
+        if fg_pid == pid || owner_pid == pid || root_pid == pid {
+            return if has_main {
+                BusyState::ForegroundShown
+            } else {
+                BusyState::Foreground
+            };
+        }
+    }
+
+    BusyState::None
+}
+
+// ── 主动激活（priming）────────────────────────────────────────
+
+/// 一次「激活微信把 UIA 树点着」的结果。
+#[derive(Clone, Debug)]
+pub struct PrimeOutcome {
+    /// 起树后读到的会话行数。
+    pub rows: usize,
+    /// 从激活到读到行用了多久。
+    pub elapsed_ms: u128,
+    /// 起树后是否把窗口藏回去了（原本在托盘里才会藏）。
+    pub hidden_after: bool,
+}
+
+/// 主动激活微信一次，等它把 UIA 树建起来，然后把前台还给原来的窗口。
+///
+/// 实测结论（交接文档 §9）：微信的树是**被激活后**才构建的 ——
+/// `SW_SHOWNOACTIVATE` 让窗口可见但树里只有一个节点，必须
+/// `SW_SHOW` + `SetForegroundWindow` 激活，约 3.5 s 后才有 11 行；
+/// 建好之后 `SW_HIDE` 不会拆树，所以「先开一次」的前提一旦满足就长期有效。
+///
+/// 这是一次**会抢焦点**的操作，所以只有在设置里打开「自动激活」时才会调用。
+pub fn prime(timeout: std::time::Duration) -> Result<PrimeOutcome, String> {
+    let win = find_window().ok_or_else(|| String::from("没找到微信主窗口（类名含 QWindowIcon）"))?;
+    let hwnd = win.hwnd();
+    let was_visible = win.visible;
+
+    let previous = unsafe { GetForegroundWindow() };
+    let started = std::time::Instant::now();
+
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+    }
+
+    let mut rows = 0usize;
+    while started.elapsed() < timeout {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        match snapshot() {
+            Ok(found) if !found.is_empty() => {
+                rows = found.len();
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    // 把前台还给原来的窗口：抢焦点这件事只应该发生一次，而且不能留下。
+    unsafe {
+        if !previous.is_invalid() && previous != hwnd {
+            let _ = SetForegroundWindow(previous);
+        }
+    }
+
+    // 原本在托盘里的才藏回去；用户自己开着的窗口不能替他关。
+    let mut hidden_after = false;
+    if !was_visible && rows > 0 {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        hidden_after = true;
+    }
+
+    if rows == 0 {
+        return Err(format!(
+            "激活后 {} ms 内仍没读到会话行（树没起来）",
+            started.elapsed().as_millis()
+        ));
+    }
+
+    Ok(PrimeOutcome {
+        rows,
+        elapsed_ms: started.elapsed().as_millis(),
+        hidden_after,
+    })
+}
+
 // ── 增量判定（共用 watcher） ────────────────────────────────
 
-pub use super::watcher::{Change as NewMessages, Delta as Watcher};
+pub use super::watcher::Delta as Watcher;
 
 impl super::watcher::ChatSignal for ChatRow {
     fn key(&self) -> &str {
@@ -519,8 +703,12 @@ mod tests {
         assert!(watcher.observe(vec![row("B", "id_b", 9, true)]).is_empty());
         assert!(watcher.observe(vec![row("B", "id_b", 9, true)]).is_empty());
 
-        // 新出现的行（滚动加载/新建会话）→ 不发
-        assert!(watcher.observe(vec![row("C", "id_c", 7, false)]).is_empty());
+        // 新出现的行：只有顶在列表最前面、且自带未读才算新消息
+        // （滚动加载带出的旧会话排在下方，见 `new_rows_below_top_do_not_fire`）
+        let fired = watcher.observe(vec![row("C", "id_c", 7, false)]);
+        assert_eq!(fired.len(), 1, "顶部新出现的未读会话要发");
+        assert_eq!(fired[0].row.title, "C");
+        assert_eq!(fired[0].delta, 7);
         assert_eq!(watcher.len(), 3);
     }
 

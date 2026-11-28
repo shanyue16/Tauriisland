@@ -367,6 +367,10 @@ function normalizeSettings(raw: unknown): Settings {
     // HTTP 回环桥
     httpBridgeEnabled: bool(r.httpBridgeEnabled, d.httpBridgeEnabled),
     httpBridgePort: num(r.httpBridgePort, d.httpBridgePort, 1024, 65535),
+    // 聊天应用（UIA）
+    notifyFeishu: bool(r.notifyFeishu, d.notifyFeishu),
+    notifyWeChat: bool(r.notifyWeChat, d.notifyWeChat),
+    autoPrimeWeChat: bool(r.autoPrimeWeChat, d.autoPrimeWeChat),
   };
 }
 

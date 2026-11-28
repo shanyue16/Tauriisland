@@ -692,6 +692,44 @@ pub fn snapshot(limit: usize) -> Vec<NotificationItem> {
     inner.snapshot(limit)
 }
 
+/// 把一条「不是 HTTP 推来的」通知塞进同一个内存列表并广播出去。
+///
+/// 聊天来源（微信 / 飞书的 UIA 会话列表）走这里：列表合并、TTL 过期、撤回事件
+/// 全部复用现成的一套，前端也只认 `notifications://incoming`。
+///
+/// `id_base` 决定 id 空间（微信 `-(1i64 << 40)`、飞书 `-(2i64 << 40)`），
+/// 和 HTTP 的 `-(3i64 << 40)` 共享同一个 `seq` 计数器 —— id 仍然互不重叠。
+pub(crate) fn push_external(
+    app: &tauri::AppHandle,
+    id_base: i64,
+    mut item: NotificationItem,
+    ttl_secs: i64,
+) -> i64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let ttl = ttl_secs.clamp(1, 86_400 * 7);
+
+    let id = {
+        let mut inner = INNER.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = inner.seq.fetch_add(1, Ordering::Relaxed);
+        let id = id_base - seq;
+        item.id = id;
+        inner.items.insert(
+            id,
+            StoredItem {
+                item: item.clone(),
+                expires_at: now + ttl,
+            },
+        );
+        id
+    };
+
+    let _ = app.emit("notifications://incoming", &item);
+    id
+}
+
 fn start_ttl_cleanup(app: tauri::AppHandle) {
     let inner = INNER.clone();
 

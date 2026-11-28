@@ -95,6 +95,50 @@ function useSettingsPreviewSync() {
   }, []);
 }
 
+/**
+ * 让聊天来源（飞书 / 微信）跟随设置自动启停。
+ *
+ * 和 HTTP 桥同一种形态：开关存在设置里，但监听线程是 Rust 侧的常驻后台 ——
+ * 只有前端把设置下发过去它才知道该不该干活。这里在岛挂载时按磁盘里的设置推一次，
+ * 之后任何设置变化（包括设置窗口的实时预览）都会重新推。
+ *
+ * 用 `飞书:微信:自动激活` 做键去重，避免无关设置项变化时反复 invoke。
+ */
+function useChatWatchSync() {
+  useEffect(() => {
+    let cancelled = false;
+    let applied = "";
+
+    const apply = () => {
+      if (cancelled) return;
+      const { notifyFeishu, notifyWeChat, autoPrimeWeChat } = useSettings.getState().settings;
+      const key = `${notifyFeishu}:${notifyWeChat}:${autoPrimeWeChat}`;
+      if (key === applied) return;
+      applied = key;
+
+      for (const [kind, enabled] of [
+        ["feishu", notifyFeishu],
+        ["wechat", notifyWeChat],
+      ] as const) {
+        void invoke("set_chat_watch", { kind, enabled }).catch((e) => {
+          console.error(`set_chat_watch(${kind}) failed:`, e);
+        });
+      }
+      void invoke("set_chat_autoprime", { enabled: autoPrimeWeChat }).catch((e) => {
+        console.error("set_chat_autoprime failed:", e);
+      });
+    };
+
+    void settingsReady.then(apply);
+    const unsubscribe = useSettings.subscribe(apply);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+}
+
 export default function App() {
   // 设置窗口与岛是同一份 bundle：按 label 分流，岛的那棵挂 HTTP 桥同步
   if (currentWindowLabel() === "settings") return <SettingsWindow />;
@@ -103,6 +147,7 @@ export default function App() {
 
 function IslandRoot() {
   useHttpBridgeSync();
+  useChatWatchSync();
   useSettingsPreviewSync();
   // 兜住渲染期异常：岛是常驻悬浮窗，静默卸载 = 用户眼里「岛凭空消失」且无法自救
   return (

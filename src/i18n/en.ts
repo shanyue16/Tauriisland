@@ -254,6 +254,16 @@ export const en: Dict = {
   "settings.notification.httpBridgeCopied": "Copied",
   "settings.notification.httpBridgeNoToken": "Not running",
   "settings.notification.httpBridgeRunning": "Running, {count} notifications",
+  "settings.notification.chatTitle": "Chat apps",
+  "settings.notification.chatFeishu": "Feishu messages",
+  "settings.notification.chatFeishuHint":
+    "Reads the Feishu conversation list once a second and notifies only when the unread count rises. Stays quiet while you are looking at Feishu.",
+  "settings.notification.chatWeChat": "WeChat messages",
+  "settings.notification.chatWeChatHint":
+    "Reads the WeChat conversation list once a second and notifies only when the unread count rises. While WeChat is in front or showing a dialog it only syncs.",
+  "settings.notification.chatAutoPrime": "Activate WeChat once when it cannot be read",
+  "settings.notification.chatAutoPrimeHint":
+    "WeChat only builds its accessibility tree after the window has been opened once. With this on, that happens automatically (about 3 seconds, briefly taking focus, then restoring). With it off you get a prompt to open WeChat yourself.",
 
   // ── Settings: About ──
   "settings.about.title": "About",

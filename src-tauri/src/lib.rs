@@ -212,6 +212,28 @@ async fn bridge_status() -> Result<http_bridge::BridgeStatus, String> {
     Ok(http_bridge::status())
 }
 
+// ── 聊天来源开关（微信 / 飞书） ──────────────────────────────
+
+/// 打开/关闭某个聊天来源的抓取。
+///
+/// `kind` 只认 `"wechat"` / `"feishu"`。前端设置加载完就推一次默认值，之后每次
+/// 改开关再推 —— 和 `set_http_bridge` 一样是「前端是设置的真源」。
+/// 监听线程常驻、每秒自己看开关，所以改完立即生效，不需要重启线程。
+#[tauri::command]
+fn set_chat_watch(kind: String, enabled: bool) {
+    chat::set_enabled(&kind, enabled);
+}
+
+/// 微信「读不到时自动激活一次」的开关（A 方案，默认关）。
+///
+/// 打开后只有一种情况会动手：本次进程里微信的 UIA 树是空的、且还没试过。
+/// 激活一次（约 3.5 s，会短暂抢焦点）之后微信会常驻发布树，实测随后
+/// `SW_HIDE` 也仍然可读。详见 `chat::wechat::prime`。
+#[tauri::command]
+fn set_chat_autoprime(enabled: bool) {
+    chat::set_auto_prime(enabled);
+}
+
 // ── 全屏隐藏 ────────────────────────────────────────────────
 
 /// 同步「全屏时隐藏」开关（前端设置变化时调用；应用启动时也会推一次）。
@@ -277,6 +299,8 @@ pub fn run() {
             set_hotkeys,
             set_http_bridge,
             bridge_status,
+            set_chat_watch,
+            set_chat_autoprime,
             chat::chat_probe,
             open_settings_window,
         ])
@@ -325,6 +349,10 @@ pub fn run() {
             // 全局快捷键：消息循环线程常驻。初始注册由前端启动时 invoke set_hotkeys
             // 推默认值（与 set_fullscreen_hide 同一模式）——键位保存在前端 store 里。
             hotkeys::spawn_listener(app.handle().clone());
+
+            // 聊天来源（微信 / 飞书）：两条常驻线程，1 s 一轮，线程自己看开关。
+            // 默认值与前端 DEFAULT_SETTINGS 一致；设置加载完由 set_chat_watch 纠正。
+            chat::spawn_all(app.handle().clone());
 
             Ok(())
         })

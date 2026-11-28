@@ -58,6 +58,9 @@ pub struct FeishuRow {
     pub muted: bool,
 }
 
+/// 增量判定（与微信共用 `watcher`）。
+pub use super::watcher::Delta as Watcher;
+
 impl super::watcher::ChatSignal for FeishuRow {
     fn key(&self) -> &str {
         &self.key

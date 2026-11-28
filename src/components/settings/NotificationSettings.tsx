@@ -670,6 +670,51 @@ export default function NotificationSettings() {
 
       {/* ④ HTTP 回环桥 */}
       <HttpBridgeCard />
+
+      {/* ⑤ 聊天应用（飞书 / 微信） */}
+      <ChatSourcesCard />
+    </div>
+  );
+}
+
+/**
+ * 聊天应用接入卡片（飞书 / 微信）。
+ *
+ * 两个应用都不走 Windows 通知中心，所以要各自单独开一路 UIA 读取：
+ * - 飞书：读主窗口会话列表（`a11y_feed_card_item`），未读数上升才提醒；
+ * - 微信：读主窗口会话列表（`mmui::ChatSessionCell`），微信在前台或弹着对话框时
+ *   只同步不提醒。它的 UIA 树要「被激活过一次」才构建 —— 这就是下面那个
+ *   「读不到时自动激活」开关存在的原因。
+ *
+ * 开关只决定 Rust 侧线程干不干活（`set_chat_watch` / `set_chat_autoprime`），
+ * 设置本身仍走 updateSettings，所以设置窗口的草稿语义（改了即时生效、保存才落盘）
+ * 在这里同样成立。
+ */
+function ChatSourcesCard() {
+  const { settings, updateSettings } = useSettings();
+  const { t } = useI18n();
+
+  return (
+    <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+      <span className="text-[12px] font-medium">{t("settings.notification.chatTitle")}</span>
+      <ToggleRow
+        label={t("settings.notification.chatFeishu")}
+        hint={t("settings.notification.chatFeishuHint")}
+        value={settings.notifyFeishu}
+        onChange={(v) => updateSettings({ notifyFeishu: v })}
+      />
+      <ToggleRow
+        label={t("settings.notification.chatWeChat")}
+        hint={t("settings.notification.chatWeChatHint")}
+        value={settings.notifyWeChat}
+        onChange={(v) => updateSettings({ notifyWeChat: v })}
+      />
+      <ToggleRow
+        label={t("settings.notification.chatAutoPrime")}
+        hint={t("settings.notification.chatAutoPrimeHint")}
+        value={settings.autoPrimeWeChat}
+        onChange={(v) => updateSettings({ autoPrimeWeChat: v })}
+      />
     </div>
   );
 }

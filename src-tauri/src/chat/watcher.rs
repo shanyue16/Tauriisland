@@ -1,15 +1,22 @@
 //! 会话列表的差分器：微信与飞书共用的「什么时候才算有新消息」。
 //!
-//! 规则（来自 Atrium，见交接文档 §8.4）：
+//! 规则（来自 Atrium `DiffWeChatRows`，见交接文档 §8.4）：
 //! - 首轮只建基线 —— 否则第一次读取就把历史未读全弹一遍；
 //! - 只有**未读数上升**才算新消息（已读、行消失、滚动加载都不算）；
 //! - 免打扰会话不发；
-//! - 新出现的行只进基线 —— 滚动会带出更早的会话，发出去就是一串假卡。
+//! - 新出现的行**只有落在列表最前面几行、且本身带未读**才算新消息 ——
+//!   往上滚动会带出更早的会话，那些不能发（Atrium 同样是 `i < 3`）。
 
 // Phase 4 接通知之前还没有调用方。
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+
+/// 新出现的一行最多允许排在前面第几行才当作「刚来的消息」。
+///
+/// 滚动加载带出来的旧会话出现在列表下方；真正的新会话会把未读顶到最上面。
+/// 3 是 Atrium 实测取的值，放宽会让滚动误报，收紧会漏掉置顶项较多的用户。
+const NEW_ROW_TOP: usize = 3;
 
 /// 差分器需要从一行里读到的三件事。
 pub trait ChatSignal {
@@ -62,16 +69,26 @@ impl<T: ChatSignal + Clone> Delta<T> {
             return out;
         }
 
-        for row in rows {
-            if let Some(prev) = self.known.get(row.key()) {
-                if row.unread() > prev.unread() && !row.muted() {
-                    out.push(Change {
-                        delta: row.unread() - prev.unread(),
-                        row: row.clone(),
-                    });
+        for (index, row) in rows.into_iter().enumerate() {
+            match self.known.get(row.key()) {
+                Some(prev) => {
+                    if row.unread() > prev.unread() && !row.muted() {
+                        out.push(Change {
+                            delta: row.unread() - prev.unread(),
+                            row: row.clone(),
+                        });
+                    }
+                }
+                // 新会话：只有顶在列表最前面、且自带未读，才算刚来的一条。
+                None => {
+                    if index < NEW_ROW_TOP && row.unread() > 0 && !row.muted() {
+                        out.push(Change {
+                            delta: row.unread(),
+                            row: row.clone(),
+                        });
+                    }
                 }
             }
-            // 新出现的行（向上滚动加载更早的会话、或刚建的会话）不发提醒，只进基线。
             self.known.insert(row.key().to_string(), row);
         }
 
@@ -136,12 +153,33 @@ mod tests {
     }
 
     #[test]
-    fn new_rows_do_not_fire() {
+    fn new_row_at_top_fires() {
         let mut delta: Delta<Item> = Delta::new();
         delta.observe(vec![item("a", 0, false)]);
-        // 往上滚动会冒出更早的会话，这些不能当新消息
-        assert!(delta.observe(vec![item("a", 0, false), item("b", 7, false)]).is_empty());
-        assert_eq!(delta.len(), 2);
+        // 真的有新消息的会话会被顶到最前面
+        let fired = delta.observe(vec![item("b", 2, false), item("a", 0, false)]);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].row.key, "b");
+        assert_eq!(fired[0].delta, 2);
+    }
+
+    #[test]
+    fn new_rows_below_top_do_not_fire() {
+        let mut delta: Delta<Item> = Delta::new();
+        delta.observe(vec![
+            item("a", 0, false),
+            item("b", 0, false),
+            item("c", 0, false),
+        ]);
+        // 往上滚动会冒出更早的会话，排在后面 → 不能当新消息
+        let fired = delta.observe(vec![
+            item("a", 0, false),
+            item("b", 0, false),
+            item("c", 0, false),
+            item("old", 7, false),
+        ]);
+        assert!(fired.is_empty(), "滚动带出的旧会话不能发");
+        assert_eq!(delta.len(), 4);
     }
 
     #[test]
