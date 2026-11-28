@@ -3,6 +3,7 @@
 //! 架构变化：去掉了 Python sidecar，所有 SMTC 采集通过 Tauri command 暴露。
 //! LRCLIB 歌词获取由前端直接 fetch（capabilities 已放行）。
 
+mod chat;
 mod fullscreen;
 mod hotkeys;
 mod http_bridge;
@@ -276,6 +277,7 @@ pub fn run() {
             set_hotkeys,
             set_http_bridge,
             bridge_status,
+            chat::chat_probe,
             open_settings_window,
         ])
         .setup(move |app| {
