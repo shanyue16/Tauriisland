@@ -21,8 +21,8 @@ use windows::Win32::UI::Accessibility::IUIAutomation;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
-    SetForegroundWindow, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SW_HIDE, SW_SHOW,
-    WS_EX_DLGMODALFRAME,
+    SetForegroundWindow, ShowWindow, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SW_HIDE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, WS_EX_DLGMODALFRAME,
 };
 
 use super::uia::{self, WindowInfo};
@@ -431,35 +431,66 @@ pub fn busy_state() -> BusyState {
 
 // ── 主动激活（priming）────────────────────────────────────────
 
+/// 激活之后窗口被还原成什么样子。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restored {
+    /// 原本就摆在桌面上，没动它。
+    Untouched,
+    /// 原本在托盘里（不可见），已藏回去。
+    Hidden,
+    /// 原本是最小化的，已恢复成最小化。
+    Minimized,
+}
+
 /// 一次「激活微信把 UIA 树点着」的结果。
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct PrimeOutcome {
     /// 起树后读到的会话行数。
     pub rows: usize,
     /// 从激活到读到行用了多久。
     pub elapsed_ms: u128,
-    /// 起树后是否把窗口藏回去了（原本在托盘里才会藏）。
-    pub hidden_after: bool,
+    /// 窗口最终回到了原来的形态。
+    pub restored: Restored,
 }
 
-/// 主动激活微信一次，等它把 UIA 树建起来，然后把前台还给原来的窗口。
+/// 窗口该还原成什么形态（纯函数，便于在被叫起/被藏起之外单独测）。
+fn restore_kind(was_visible: bool, was_minimized: bool) -> Restored {
+    if !was_visible {
+        Restored::Hidden
+    } else if was_minimized {
+        Restored::Minimized
+    } else {
+        Restored::Untouched
+    }
+}
+
+/// 主动激活微信一次，等它把 UIA 树建起来，然后把窗口**还原成原来的样子**。
 ///
 /// 实测结论（交接文档 §9）：微信的树是**被激活后**才构建的 ——
 /// `SW_SHOWNOACTIVATE` 让窗口可见但树里只有一个节点，必须
 /// `SW_SHOW` + `SetForegroundWindow` 激活，约 3.5 s 后才有 11 行；
 /// 建好之后 `SW_HIDE` 不会拆树，所以「先开一次」的前提一旦满足就长期有效。
 ///
+/// 还原是**无条件**的，包括超时失败的情况：只要我们把窗口叫出来过，
+/// 就必须把它放回去，否则用户看到的是「突然弹出一个微信窗口，再也关不掉」。
+/// 最小化的窗口要先 `SW_RESTORE` 才拿得到焦点，所以还原时要按原形态分三路。
+///
 /// 这是一次**会抢焦点**的操作，所以只有在设置里打开「自动激活」时才会调用。
 pub fn prime(timeout: std::time::Duration) -> Result<PrimeOutcome, String> {
     let win = find_window().ok_or_else(|| String::from("没找到微信主窗口（类名含 QWindowIcon）"))?;
     let hwnd = win.hwnd();
     let was_visible = win.visible;
+    let was_minimized = win.minimized;
 
     let previous = unsafe { GetForegroundWindow() };
     let started = std::time::Instant::now();
 
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
+        // 最小化的窗口需要 SW_RESTORE，否则 SetForegroundWindow 拿不到焦点、树也不会建。
+        if was_minimized {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
         let _ = SetForegroundWindow(hwnd);
     }
 
@@ -474,6 +505,19 @@ pub fn prime(timeout: std::time::Duration) -> Result<PrimeOutcome, String> {
             _ => {}
         }
     }
+    let elapsed_ms = started.elapsed().as_millis();
+
+    // 先还原窗口形态，再把前台还回去 —— 顺序反了会让「还前台」把刚藏好的窗口又拎出来。
+    let restored = restore_kind(was_visible, was_minimized);
+    match restored {
+        Restored::Hidden => unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        },
+        Restored::Minimized => unsafe {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        },
+        Restored::Untouched => {}
+    }
 
     // 把前台还给原来的窗口：抢焦点这件事只应该发生一次，而且不能留下。
     unsafe {
@@ -482,26 +526,16 @@ pub fn prime(timeout: std::time::Duration) -> Result<PrimeOutcome, String> {
         }
     }
 
-    // 原本在托盘里的才藏回去；用户自己开着的窗口不能替他关。
-    let mut hidden_after = false;
-    if !was_visible && rows > 0 {
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
-        hidden_after = true;
-    }
-
     if rows == 0 {
         return Err(format!(
-            "激活后 {} ms 内仍没读到会话行（树没起来）",
-            started.elapsed().as_millis()
+            "激活后 {elapsed_ms} ms 内仍没读到会话行（树没起来），窗口已还原"
         ));
     }
 
     Ok(PrimeOutcome {
         rows,
-        elapsed_ms: started.elapsed().as_millis(),
-        hidden_after,
+        elapsed_ms,
+        restored,
     })
 }
 
@@ -836,5 +870,56 @@ mod tests {
         let json = serde_json::to_string_pretty(&rows).expect("序列化失败");
         std::fs::write(&path, json).expect("写文件失败");
         println!("\n已写入 {}", path.display());
+    }
+
+    /// 三路还原的判定本身：托盘、最小化、本来就开着。
+    ///
+    /// 「最小化但可见」这一支就是真机 bug 的来源 —— 老代码只看 `visible`，
+    /// 于是 `SW_SHOW` 把最小化的窗口还原到桌面上之后就再没管过它。
+    #[test]
+    fn restore_kind_matches_original_shape() {
+        assert_eq!(restore_kind(false, false), Restored::Hidden);
+        assert_eq!(restore_kind(false, true), Restored::Hidden);
+        assert_eq!(restore_kind(true, true), Restored::Minimized);
+        assert_eq!(restore_kind(true, false), Restored::Untouched);
+    }
+
+    /// 自动激活必须把窗口还原成原样 —— 成功、失败都一样。
+    /// 这条用例守的是真机报上来的那个 bug：激活起来了，但窗口留在屏幕上关不掉。
+    /// 沙箱里 UIA 读不到行（必然走 Err 分支），正好把「失败也要还原」这条路径测到。
+    #[test]
+    #[ignore = "需要微信在线；会临时显示微信窗口（不抢焦点）"]
+    fn prime_always_restores_window_state() {
+        let Some(before) = find_window() else {
+            println!("跳过：没找到微信窗口");
+            return;
+        };
+        println!(
+            "激活前：visible={} minimized={}",
+            before.visible, before.minimized
+        );
+
+        let outcome = prime(std::time::Duration::from_secs(3));
+        println!("激活结果：{outcome:?}");
+
+        let after = find_window().expect("激活后微信窗口不应消失");
+        println!(
+            "激活后：visible={} minimized={}",
+            after.visible, after.minimized
+        );
+        assert_eq!(after.visible, before.visible, "可见性必须还原");
+        assert_eq!(after.minimized, before.minimized, "最小化形态必须还原");
+
+        // 成功时还要额外确认：报告出来的还原方式与窗口原形态一致。
+        if let Ok(outcome) = outcome {
+            let expected = if !before.visible {
+                Restored::Hidden
+            } else if before.minimized {
+                Restored::Minimized
+            } else {
+                Restored::Untouched
+            };
+            assert_eq!(outcome.restored, expected, "还原方式与原始形态不符");
+        }
     }
 }

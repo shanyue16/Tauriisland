@@ -356,7 +356,11 @@ fn watch_wechat(app: &AppHandle) {
                                 "[chat] 自动激活微信成功：{} 行，{} ms，{}",
                                 outcome.rows,
                                 outcome.elapsed_ms,
-                                if outcome.hidden_after { "已藏回托盘" } else { "保持可见" }
+                                match outcome.restored {
+                                    wechat::Restored::Untouched => "窗口本来就开着，未动",
+                                    wechat::Restored::Hidden => "已藏回托盘",
+                                    wechat::Restored::Minimized => "已恢复成最小化",
+                                }
                             );
                         }
                         Err(err) => {
