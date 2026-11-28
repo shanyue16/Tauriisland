@@ -129,12 +129,15 @@ struct ScanCtx {
 /// 1. 只看岛所在那块显示器（`MonitorFromWindow`）；
 /// 2. 排除不可见 / 最小化 / cloaked / tool / transparent / noactivate / layered，
 ///    以及 shell、桌面、菜单；
-/// 3. 要求**不是最大化**（`IsZoomed`）：任务栏自动隐藏时，最大化窗口的 DWM 边框
-///    就是整块显示器，不排掉会把"最大化"当成"全屏"（用户装了任务栏自动隐藏模组，
-///    这条尤其要紧）。
-/// 4. 要求 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` **盖住** `rcMonitor`
+/// 3. 要求 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` **盖住** `rcMonitor`
 ///    （容差 2px）：用"盖住"而不是"相等"，是因为部分播放器/无边框全屏会超出
 ///    显示器一点点或内缩 1px，严格相等会漏判。
+///
+/// 这里**故意不排最大化窗口**。用户装了「最大化时自动隐藏任务栏」的模组：最大化之后
+/// 任务栏收起、工作区扩到整块屏、窗口的 DWM 边框架同样铺满显示器 —— 视觉上就是全屏，
+/// 岛也该跟着藏。而任务栏正常显示时，最大化窗口的边框只到工作区底部，差着一条任务栏
+/// 的高度，几何检查自然判它"没盖住"。所以判别标准只需要一条：**是不是真的盖住了整块屏**，
+/// 是不是 `IsZoomed` 无关。
 #[cfg(windows)]
 fn fullscreen_window_on_island_monitor(
     island: windows::Win32::Foundation::HWND,
@@ -233,18 +236,14 @@ unsafe fn is_real_fullscreen(
     use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, IsZoomed, GWL_EXSTYLE,
+        IsWindowVisible, GWL_EXSTYLE,
     };
 
-    // 1. 可见性 / 最小化 / 最大化
+    // 1. 可见性 / 最小化（最大化**不**排除，见函数文档：按是否盖住整块屏判断）
     if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
         return false;
     }
     if unsafe { IsIconic(hwnd) }.as_bool() {
-        return false;
-    }
-    // 最大化不算全屏：任务栏自动隐藏时它也会铺满整块显示器。
-    if unsafe { IsZoomed(hwnd) }.as_bool() {
         return false;
     }
 
@@ -522,6 +521,63 @@ mod tests {
             "拿不到前台窗口，请先随便点一个窗口再跑"
         );
 
+        // 逐帧打印**前台窗口**的几何细节：最大化/任务栏自动隐藏这一档到底卡在哪一条，
+        // 看 `covers=` 与 `zoom=`、`mon=`、`ext=` 三者对照即可。
+        fn geometry(hwnd: windows::Win32::Foundation::HWND) -> String {
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::Graphics::Dwm::{
+                DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS,
+            };
+            use windows::Win32::Graphics::Gdi::{
+                GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+            };
+            use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
+
+            let mut win = RECT::default();
+            let _ = unsafe { GetWindowRect(hwnd, &mut win) };
+            let mut ext = RECT::default();
+            let hr = unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    &mut ext as *mut RECT as *mut core::ffi::c_void,
+                    std::mem::size_of::<RECT>() as u32,
+                )
+            };
+            let ext_ok = hr.is_ok();
+            if !ext_ok {
+                ext = win;
+            }
+            let mon_h = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let _ = unsafe { GetMonitorInfoW(mon_h, &mut mi) };
+            let m = mi.rcMonitor;
+            const TOL: i32 = 2;
+            let covers = ext.left <= m.left + TOL
+                && ext.top <= m.top + TOL
+                && ext.right >= m.right - TOL
+                && ext.bottom >= m.bottom - TOL;
+            format!(
+                "zoom={} win=({},{},{},{}) ext_ok={ext_ok} ext=({},{},{},{}) mon=({},{},{},{}) covers={covers}",
+                unsafe { IsZoomed(hwnd) }.as_bool(),
+                win.left,
+                win.top,
+                win.right,
+                win.bottom,
+                ext.left,
+                ext.top,
+                ext.right,
+                ext.bottom,
+                m.left,
+                m.top,
+                m.right,
+                m.bottom
+            )
+        }
+
         let mut rows = Vec::new();
         for i in 0..60 {
             let quns = quns_fullscreen();
@@ -537,9 +593,10 @@ mod tests {
                 None => (false, String::new(), String::new(), 0),
             };
             rows.push(format!(
-                "[{i:02}] quns={quns} scan={} foreground={hit} class={fg_class:?} ex=0x{fg_ex:08X} title={fg_title:?} fg_class={:?}",
+                "[{i:02}] quns={quns} scan={} foreground={hit} class={fg_class:?} ex=0x{fg_ex:08X} title={fg_title:?} fg_class={:?} | {} ",
                 found.is_some(),
-                class_of(fg)
+                class_of(fg),
+                geometry(fg)
             ));
             println!("{}", rows.last().unwrap());
             std::thread::sleep(Duration::from_millis(500));
