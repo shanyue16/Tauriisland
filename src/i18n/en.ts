@@ -260,7 +260,7 @@ export const en: Dict = {
     "Reads the Feishu conversation list once a second and notifies only when the unread count rises. Stays quiet while you are looking at Feishu.",
   "settings.notification.chatWeChat": "WeChat messages",
   "settings.notification.chatWeChatHint":
-    "Reads the WeChat conversation list once a second and notifies only when the unread count rises. While WeChat is in front or showing a dialog it only syncs. WeChat only builds its tree after the window has been opened once, so you may be asked to open it.",
+    "Reads the WeChat conversation list once a second and notifies only when the unread count rises. While WeChat is in front or showing a dialog it only syncs. WeChat only builds its tree after the window has been opened once, so you may be asked to open it. Keep at least 9 conversations visible (the default window height shows exactly 9): only new chats on that first page count, so scrolling back through old ones will not raise false alarms.",
   "settings.notification.chatStatusOk": "Running, {count} conversations",
   "settings.notification.chatStatusNeedsPrime":
     "Not ready: open the WeChat window once (hiding it afterwards is fine)",

@@ -14,6 +14,7 @@
 //! 直接 `invoke("chat_probe")` 就能拿到窗口清单与各查询的计数、耗时、前几行文本。
 
 pub mod feishu;
+pub mod icons;
 pub mod uia;
 pub mod watcher;
 pub mod wechat;
@@ -498,7 +499,7 @@ fn wechat_notice(row: &wechat::ChatRow, hidden: bool) -> NotificationItem {
         kind: "chat".into(),
         source: "wechat".into(),
         external_id: Some(row.key.clone()),
-        icon: None,
+        icon: icons::for_source("wechat"),
     }
 }
 
@@ -517,7 +518,7 @@ fn wechat_needs_window_notice() -> NotificationItem {
         kind: "chat".into(),
         source: "wechat".into(),
         external_id: Some("needs-window".into()),
-        icon: None,
+        icon: icons::for_source("wechat"),
     }
 }
 
@@ -544,7 +545,7 @@ fn feishu_notice(row: &feishu::FeishuRow) -> NotificationItem {
         kind: "chat".into(),
         source: "feishu".into(),
         external_id: Some(row.key.clone()),
-        icon: None,
+        icon: icons::for_source("feishu"),
     }
 }
 
