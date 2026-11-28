@@ -340,7 +340,7 @@ fn icon_from_apps_folder(aumid: &str) -> Option<String> {
         return None;
     }
 
-    let url = hicon_to_bmp_data_url(info.hIcon);
+    let url = hicon_to_png_data_url(info.hIcon);
     unsafe { let _ = DestroyIcon(info.hIcon); };
     url
 }
@@ -371,9 +371,12 @@ impl Drop for ComGuard {
     }
 }
 
-/// HICON → 32bpp BMP 的 data URL。图标带 alpha；若整张 alpha 全 0（老式 1bpp 图标
-/// 转出来的假 alpha），按全不透明处理，否则在深色卡片上会变成一团黑。
-fn hicon_to_bmp_data_url(icon: HICON) -> Option<String> {
+/// HICON → PNG 的 data URL。
+///
+/// 为什么不用 BMP：32bpp BMP 的 alpha 通道在 Chromium 里会被忽略，透明像素直接
+/// 变成黑底（用户实测 Outlook、Steam++ 都是黑方块）。BMP 还没有统一的透明约定，
+/// 干脆自己编码 PNG —— zlib 用「stored」块（不压缩），省掉一个依赖。
+fn hicon_to_png_data_url(icon: HICON) -> Option<String> {
     if icon.is_invalid() {
         return None;
     }
@@ -407,7 +410,7 @@ fn hicon_to_bmp_data_url(icon: HICON) -> Option<String> {
     let width = bmp.bmWidth as u32;
     let height = bmp.bmHeight as u32;
     // 超过 128×128 的一律不要：前端只画 32px，送大图既浪费 IPC 又要缩放。
-    if width > 128 || height > 128 {
+    if width == 0 || height == 0 || width > 128 || height > 128 {
         unsafe {
             let _ = DeleteObject(HGDIOBJ(color.0));
             let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
@@ -415,17 +418,16 @@ fn hicon_to_bmp_data_url(icon: HICON) -> Option<String> {
         return None;
     }
 
-    let mut header = BITMAPINFOHEADER {
-        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: width as i32,
-        biHeight: height as i32, // 正数 = 自下而上，正好是 BMP 的存储顺序
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB.0,
-        ..Default::default()
-    };
     let mut bmi = BITMAPINFO {
-        bmiHeader: header,
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: height as i32, // 正数 = 自下而上
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
 
@@ -455,47 +457,113 @@ fn hicon_to_bmp_data_url(icon: HICON) -> Option<String> {
         let _ = DeleteObject(HGDIOBJ(color.0));
         let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
     }
-    header = bmi.bmiHeader;
-    let _ = header;
 
     if copied == 0 {
         return None;
     }
 
-    let opaque = pixels
-        .chunks_exact(4)
-        .all(|px| px[3] == 0);
-    if opaque {
+    // 老式图标转出来的 32bpp 位图 alpha 可能全是 0，按全不透明处理，
+    // 否则整张图在卡片上会是透明的（看不见）。
+    if pixels.chunks_exact(4).all(|px| px[3] == 0) {
         for px in pixels.chunks_exact_mut(4) {
             px[3] = 0xFF;
         }
     }
 
-    Some(data_url(&encode_bmp(width, height, &pixels)))
+    // GetDIBits 给的是 BGRA 且自下而上，PNG 要 RGBA 且自上而下。
+    let mut rgba = vec![0u8; stride * height as usize];
+    for y in 0..height as usize {
+        let src_row = (height as usize - 1 - y) * stride;
+        let dst_row = y * stride;
+        for x in 0..width as usize {
+            let s = src_row + x * 4;
+            let d = dst_row + x * 4;
+            rgba[d] = pixels[s + 2];
+            rgba[d + 1] = pixels[s + 1];
+            rgba[d + 2] = pixels[s];
+            rgba[d + 3] = pixels[s + 3];
+        }
+    }
+
+    Some(data_url(&encode_png_rgba(width, height, &rgba)))
 }
 
-/// BMP 文件字节：14 字节文件头 + 40 字节信息头 + BGRA 像素（自下而上）。
-fn encode_bmp(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
-    let pixel_bytes = (width as usize * 4) * height as usize;
-    let mut out = Vec::with_capacity(54 + pixel_bytes);
+/// PNG（8 位 RGBA）编码。IDAT 用 zlib 的 stored 块：文件稍大一点（32×32 约 4.3 KB），
+/// 但不用引入压缩库，也不用接 WIC。
+fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let stride = width as usize * 4;
+    let mut raw = Vec::with_capacity(height as usize * (1 + stride));
+    for y in 0..height as usize {
+        raw.push(0); // filter: None
+        raw.extend_from_slice(&rgba[y * stride..(y + 1) * stride]);
+    }
 
-    let file_size = (54 + pixel_bytes) as u32;
-    out.extend_from_slice(b"BM");
-    out.extend_from_slice(&file_size.to_le_bytes());
-    out.extend_from_slice(&[0, 0, 0, 0]);
-    out.extend_from_slice(&54u32.to_le_bytes());
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
 
-    out.extend_from_slice(&40u32.to_le_bytes());
-    out.extend_from_slice(&(width as i32).to_le_bytes());
-    out.extend_from_slice(&(height as i32).to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&32u16.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
-    out.extend_from_slice(&[0u8; 16]); // 分辨率 + 调色板
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8bit、RGBA、无隔行
+    png_chunk(&mut out, b"IHDR", &ihdr);
 
-    out.extend_from_slice(bgra);
+    png_chunk(&mut out, b"IDAT", &zlib_stored(&raw));
+    png_chunk(&mut out, b"IEND", &[]);
     out
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(body);
+    let mut crc_input = Vec::with_capacity(4 + body.len());
+    crc_input.extend_from_slice(kind);
+    crc_input.extend_from_slice(body);
+    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+}
+
+/// zlib 容器 + stored 块（RFC 1950 / 1951）。不压缩，但完全合法。
+fn zlib_stored(raw: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    if raw.is_empty() {
+        out.extend_from_slice(&[1, 0x00, 0x00, 0xFF, 0xFF]);
+    } else {
+        let mut offset = 0;
+        while offset < raw.len() {
+            let end = (offset + 65535).min(raw.len());
+            let chunk = &raw[offset..end];
+            let last = end == raw.len();
+            out.push(u8::from(last));
+            let len = chunk.len() as u16;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(chunk);
+            offset = end;
+        }
+    }
+    out.extend_from_slice(&adler32(raw).to_be_bytes());
+    out
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
 }
 
 #[cfg(test)]
@@ -612,7 +680,12 @@ mod tests {
         let db_uri = std::env::var("ICON_PROBE_URI").unwrap_or_default();
         match for_toast(&aumid, &db_uri) {
             Some(url) => {
-                println!("{} -> 解析出 {} 字符的 data URL", aumid, url.len());
+                println!(
+                    "{} -> 解析出 {} 字符的 data URL，前缀 {}",
+                    aumid,
+                    url.len(),
+                    &url[..url.find(',').map(|i| i.min(24)).unwrap_or(0)]
+                );
                 // 落盘一份原始图标，方便肉眼确认是不是真的应用图标
                 if let Some((_, payload)) = url.split_once(',') {
                     use base64::Engine as _;
@@ -625,7 +698,12 @@ mod tests {
                             let safe = aumid.replace([':', '/', '\\', '!'], "_");
                             let path = dir.join(format!("{}.bmp", safe));
                             let _ = std::fs::write(&path, &bytes);
-                            println!("  已写出 {:?} ({} 字节)", path, bytes.len());
+                            println!(
+                                "  已写出 {:?} ({} 字节)，头部 {:02X?}",
+                                path,
+                                bytes.len(),
+                                &bytes[..8.min(bytes.len())]
+                            );
                         }
                     }
                 }
@@ -689,7 +767,7 @@ mod tests {
             };
             println!("SHGetFileInfoW = {} hIcon invalid={}", n, info.hIcon.is_invalid());
             if !info.hIcon.is_invalid() {
-                println!("icon -> {:?}", hicon_to_bmp_data_url(info.hIcon).map(|u| u.len()));
+                println!("icon -> {:?}", hicon_to_png_data_url(info.hIcon).map(|u| u.len()));
                 unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(info.hIcon); };
             }
             unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const core::ffi::c_void)) };
