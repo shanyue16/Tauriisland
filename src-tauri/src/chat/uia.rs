@@ -277,7 +277,11 @@ pub fn true_condition(uia: &IUIAutomation) -> Result<IUIAutomationCondition, Str
 /// 一行（微信的会话单元 / 飞书的一段文本）。
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Row {
+    /// 已扁平化的 Name（换行压成空格），打印与日志用。
     pub name: String,
+    /// 原始 Name，**保留换行** —— 微信会话单元的标题/摘要/时间是分行给的，
+    /// 压平之后就分不清标题和摘要了。
+    pub raw_name: String,
     pub automation_id: String,
     pub class_name: String,
     pub control_type: i32,
@@ -298,6 +302,23 @@ fn cached_string(element: &IUIAutomationElement, prop: UIA_PROPERTY_ID) -> Strin
             Err(_) => String::new(),
         }
     }
+}
+
+/// 读缓存属性但**保留换行**：`\r\n` / `\r` 统一成 `\n`，去掉每行尾部空白与空行。
+fn cached_raw_string(element: &IUIAutomationElement, prop: UIA_PROPERTY_ID) -> String {
+    let raw = unsafe {
+        match element.GetCachedPropertyValue(prop) {
+            Ok(v) => v.to_string(),
+            Err(_) => String::new(),
+        }
+    };
+    let unified = raw.replace("\r\n", "\n").replace('\r', "\n");
+    unified
+        .lines()
+        .map(|line| line.trim_end())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn cached_i32(element: &IUIAutomationElement, prop: UIA_PROPERTY_ID) -> i32 {
@@ -328,6 +349,7 @@ pub fn query(
         if let Ok(element) = unsafe { array.GetElement(index as i32) } {
             rows.push(Row {
                 name: cached_string(&element, UIA_NamePropertyId),
+                raw_name: cached_raw_string(&element, UIA_NamePropertyId),
                 automation_id: cached_string(&element, UIA_AutomationIdPropertyId),
                 class_name: cached_string(&element, UIA_ClassNamePropertyId),
                 control_type: cached_i32(&element, UIA_ControlTypePropertyId),

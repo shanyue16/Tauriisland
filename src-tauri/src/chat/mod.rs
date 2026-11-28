@@ -1,8 +1,8 @@
 //! 聊天应用（微信 / 飞书）消息读取。
 //!
 //! 阶段划分（见交接文档 `Temp/handoffs/handoff-chat-uia.md` §8.5）：
-//! - **Phase 1（本文件所在阶段）**：`uia.rs` 底座 + `chat_probe` 现场取证命令；
-//! - Phase 2：`wechat.rs` —— `mmui::ChatSessionCell` 行 + 未读数上升才提醒；
+//! - **Phase 1（已完成）**：`uia.rs` 底座 + `chat_probe` 现场取证命令；
+//! - **Phase 2（已完成）**：`wechat.rs` —— `mmui::ChatSessionCell` 行 + 未读数上升才提醒；
 //! - Phase 3：`feishu.rs` —— 主窗口 `message-section-chat` 增量；
 //! - Phase 4：接 `push_external` / `set_chat_watch` / 设置项。
 //!
@@ -10,6 +10,7 @@
 //! 直接 `invoke("chat_probe")` 就能拿到窗口清单与各查询的计数、耗时、前几行文本。
 
 pub mod uia;
+pub mod wechat;
 
 use std::time::Instant;
 
@@ -161,6 +162,9 @@ fn query_json(result: uia::QueryResult) -> Value {
             "autoid": r.automation_id,
             "class": r.class_name,
             "control_type": r.control_type,
+            // 原始 Name 与它的分行数：解析会话行靠的是分行结构，压平后的 name 看不出分在哪。
+            "raw_newlines": r.raw_name.matches('\n').count(),
+            "raw": r.raw_name,
         })).collect::<Vec<_>>(),
     })
 }
