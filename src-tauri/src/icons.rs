@@ -277,7 +277,7 @@ fn ico_png_entry(data: &[u8]) -> Option<&[u8]> {
         }
         // width 0 代表 256，比任何 1..=255 都大
         let width_rank = if width == 0 { u8::MAX } else { width };
-        if best.map_or(true, |(w, _)| width_rank > w) {
+        if best.is_none_or(|(w, _)| width_rank > w) {
             best = Some((width_rank, entry));
         }
     }
@@ -299,8 +299,11 @@ fn data_url(bytes: &[u8]) -> String {
 // 里注册过 AUMID，于是 `shell:AppsFolder\<aumid>` 能解析出一个 shell 项，取它的
 // HICON 即可 —— 这条路对 Win32 与 MSIX 都成立，不需要知道 exe 路径。
 
-/// 32×32 的 HICON → data URL。用 24 位以上 BMP 内嵌（浏览器认 `data:image/bmp`），
-/// 避免为了编码 PNG 去接 WIC。
+/// 32×32 的 HICON → data URL。
+///
+/// 自己编码 PNG（见 `encode_png_rgba`）：不接 WIC、不引入压缩库。**不要**改成 BMP ——
+/// 32bpp BMP 的 alpha 在 Chromium 里会被忽略，透明区会渲染成黑底；而且 data URL 的
+/// MIME 一旦与实际字节不符，浏览器会整张图都不画。
 fn icon_from_apps_folder(aumid: &str) -> Option<String> {
     let aumid = aumid.trim();
     if aumid.is_empty() {
@@ -464,8 +467,9 @@ fn hicon_to_png_data_url(icon: HICON) -> Option<String> {
 
     // 老式图标转出来的 32bpp 位图 alpha 可能全是 0，按全不透明处理，
     // 否则整张图在卡片上会是透明的（看不见）。
-    if pixels.chunks_exact(4).all(|px| px[3] == 0) {
-        for px in pixels.chunks_exact_mut(4) {
+    let all_transparent = pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 0);
+    if all_transparent {
+        for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
             px[3] = 0xFF;
         }
     }

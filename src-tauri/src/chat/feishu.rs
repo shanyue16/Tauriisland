@@ -23,7 +23,6 @@
 //! 拿不到状态，所以这里的 `muted` 恒为 `false`。
 
 // Phase 4 接通知之前还没有调用方。
-#![allow(dead_code)]
 
 use serde::Serialize;
 use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationCacheRequest};
@@ -125,6 +124,9 @@ pub fn parse_rows(nodes: &[Row]) -> Vec<FeishuRow> {
     out
 }
 
+/// 一段文本及其在卡片里的下标（用来判断它是不是 `ud__tag` 后面的标签）。
+type TextSegment<'a> = (usize, &'a str);
+
 fn push_row(out: &mut Vec<FeishuRow>, segment: &[&Row]) {
     // 标签是结构化的：`ud__tag` 容器后面紧跟的那段文本就是标签。
     // 光凭「名字和时间的中间那段」不够——像「👋 / 欢迎使用飞书云文档」这种
@@ -142,7 +144,7 @@ fn push_row(out: &mut Vec<FeishuRow>, segment: &[&Row]) {
         }
     }
 
-    let mut items: Vec<(usize, &str)> = Vec::new();
+    let mut items: Vec<TextSegment> = Vec::new();
     for (index, node) in segment.iter().enumerate() {
         if is_avatar(node) {
             continue;
@@ -155,7 +157,7 @@ fn push_row(out: &mut Vec<FeishuRow>, segment: &[&Row]) {
     }
 
     let time_pos = items.iter().position(|(_, text)| looks_like_time(text));
-    let (before, time, after): (&[(usize, &str)], String, &[(usize, &str)]) = match time_pos {
+    let (before, time, after): (&[TextSegment], String, &[TextSegment]) = match time_pos {
         Some(pos) => (&items[..pos], items[pos].1.to_string(), &items[pos + 1..]),
         None => (&items[..], String::new(), &items[items.len()..]),
     };
@@ -290,18 +292,22 @@ pub fn find_window() -> Option<WindowInfo> {
 }
 
 /// 在已初始化的 UIA 客户端上读一遍会话列表（调用方负责线程与 COM）。
+#[cfg(test)]
+// 只有探针用例用到：运行时走 Reader（能扣住元素、跨轮次刷新缓存）。
 pub fn read_rows(automation: &IUIAutomation, win: &WindowInfo) -> Result<Vec<FeishuRow>, String> {
     let truth = uia::true_condition(automation)?;
     let result = uia::query(automation, win, &truth, NODE_LIMIT)?;
     Ok(parse_rows(&result.rows))
 }
 
-/// 一轮读取的结果。`from_held` 表示这一轮是从扣住的元素刷新出来的，
-/// 也就是「窗口已经不在树里了，但内容还在读」。
+/// 一轮读取的结果。
+///
+/// 飞书目前不区分「实时枚举」与「扣住元素刷新」这两条路径 —— 两者产出的行语义相同，
+/// 调用方（`watch_feishu`）只关心行数与内容。（微信那边保留了 `from_held`，
+/// 因为它的隐藏态正文会退化，需要据此把通知卡正文换成条数。）
 #[derive(Clone, Debug, Default)]
 pub struct ReadOutcome {
     pub rows: Vec<FeishuRow>,
-    pub from_held: bool,
 }
 
 /// 长生命周期的飞书读手：和微信一样，窗口被收起来之后靠**上一轮扣住的元素引用**
@@ -311,7 +317,6 @@ pub struct ReadOutcome {
 #[derive(Default)]
 pub struct Reader {
     held: Vec<uia::HeldRow>,
-    from_held: bool,
     /// 全程复用的活引用缓存请求（同微信：`BuildUpdatedCache` 要求元素保留活引用）。
     cache: Option<uia::CacheHandle>,
 }
@@ -335,14 +340,6 @@ impl Reader {
             .expect("刚填过"))
     }
 
-    pub fn held_len(&self) -> usize {
-        self.held.len()
-    }
-
-    pub fn is_from_held(&self) -> bool {
-        self.from_held
-    }
-
     /// 读一轮：能枚举就枚举（并更新扣住的元素），枚举不到就刷新扣住的元素。
     pub fn read(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome, String> {
         let truth = uia::true_condition(automation)?;
@@ -354,29 +351,26 @@ impl Reader {
         if let Some(Ok(live)) = live {
             if live.total > 0 {
                 self.held = live.held;
-                self.from_held = false;
                 return Ok(ReadOutcome {
                     rows: parse_rows(&live.rows),
-                    from_held: false,
                 });
             }
         }
 
         // 窗口没了（或树已拆）：拿上一轮扣住的元素刷新缓存。
         if self.held.is_empty() {
-            self.from_held = false;
             return Ok(ReadOutcome::default());
         }
         let refreshed = uia::refresh_held(&mut self.held, &cache);
-        self.from_held = !refreshed.is_empty();
         Ok(ReadOutcome {
-            from_held: self.from_held,
             rows: parse_rows(&refreshed),
         })
     }
 }
 
 /// 读一次会话列表（自带 UIA 线程）。
+#[cfg(test)]
+// 只有探针用例用到：运行时走 Reader（能扣住元素、跨轮次刷新缓存）。
 pub fn snapshot() -> Result<Vec<FeishuRow>, String> {
     let win = find_window().ok_or_else(|| String::from("没找到飞书主窗口（Chrome_WidgetWin_1）"))?;
     uia::on_uia_thread(move |automation| read_rows(automation, &win))

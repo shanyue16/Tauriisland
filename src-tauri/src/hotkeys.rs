@@ -77,10 +77,10 @@ fn parse_combo(text: &str) -> Option<(u32, u32)> {
     for part in text.split('+').map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let lower = part.to_ascii_lowercase();
         match lower.as_str() {
-            "alt" => mods |= MOD_ALT.0 as u32,
-            "ctrl" | "control" => mods |= MOD_CONTROL.0 as u32,
-            "shift" => mods |= MOD_SHIFT.0 as u32,
-            "win" | "meta" | "super" => mods |= MOD_WIN.0 as u32,
+            "alt" => mods |= MOD_ALT.0,
+            "ctrl" | "control" => mods |= MOD_CONTROL.0,
+            "shift" => mods |= MOD_SHIFT.0,
+            "win" | "meta" | "super" => mods |= MOD_WIN.0,
             _ => {
                 if lower.len() == 1 {
                     let c = lower.chars().next().unwrap();

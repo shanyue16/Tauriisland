@@ -327,7 +327,7 @@ pub struct QueryResult {
 fn cached_string(element: &IUIAutomationElement, prop: UIA_PROPERTY_ID) -> String {
     unsafe {
         match element.GetCachedPropertyValue(prop) {
-            Ok(v) => v.to_string().replace('\r', " ").replace('\n', " "),
+            Ok(v) => v.to_string().replace(['\r', '\n'], " "),
             Err(_) => String::new(),
         }
     }

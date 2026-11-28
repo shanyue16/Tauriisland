@@ -100,7 +100,7 @@ fn quns_fullscreen() -> bool {
     use windows::Win32::UI::Shell::SHQueryUserNotificationState;
     // SAFETY: 无参数、只读的系统状态查询，任何线程可调，不会失败于非法入参。
     match unsafe { SHQueryUserNotificationState() } {
-        Ok(state) => matches!(state.0, 2 | 3 | 4),
+        Ok(state) => matches!(state.0, 2..=4),
         // 无 shell 的会话（服务、部分远程桌面）会返回 Err —— 视为"非全屏"，
         // 宁可不隐藏也不要卡住岛的显示。
         Err(_) => false,

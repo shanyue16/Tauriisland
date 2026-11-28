@@ -13,7 +13,6 @@
 
 // Phase 4（接 `push_external` / `set_chat_watch`）之前这些 API 还没有调用方，
 // 先整体放行，免得每次 `cargo check` 都刷一屏 never used。
-#![allow(dead_code)]
 
 use serde::Serialize;
 use windows::Win32::Foundation::HWND;
@@ -314,6 +313,8 @@ pub fn find_window() -> Option<WindowInfo> {
 }
 
 /// 在已初始化的 UIA 客户端上读一遍会话列表（调用方负责线程与 COM）。
+#[cfg(test)]
+// 只有探针用例用到：运行时走 Reader（能扣住元素、跨轮次刷新缓存）。
 pub fn read_rows(automation: &IUIAutomation, win: &WindowInfo) -> Result<Vec<ChatRow>, String> {
     let condition = uia::class_condition(automation, CELL_CLASS)?;
     let result = uia::query(automation, win, &condition, ROW_LIMIT)?;
@@ -325,6 +326,8 @@ pub fn read_rows(automation: &IUIAutomation, win: &WindowInfo) -> Result<Vec<Cha
 }
 
 /// 读一次会话列表（自带 UIA 线程）。
+#[cfg(test)]
+// 只有探针用例用到：运行时走 Reader（能扣住元素、跨轮次刷新缓存）。
 pub fn snapshot() -> Result<Vec<ChatRow>, String> {
     let win = find_window().ok_or_else(|| String::from("没找到微信主窗口（类名含 QWindowIcon）"))?;
     uia::on_uia_thread(move |automation| read_rows(automation, &win))
@@ -382,7 +385,8 @@ impl Reader {
     ///
     /// 探针用它做自检：**树还活着的时候**刷新必须能读到行，否则问题在刷新路径本身，
     /// 与「窗口藏起来」无关。
-    pub fn refresh_now(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome, String> {
+        #[cfg(test)]
+pub fn refresh_now(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome, String> {
         if self.held.is_empty() {
             return Ok(ReadOutcome::default());
         }
@@ -399,15 +403,12 @@ impl Reader {
     }
 
     /// 当前扣住的元素个数（0 表示还没成功攒到基线）。
-    pub fn held_len(&self) -> usize {
+        #[cfg(test)]
+pub fn held_len(&self) -> usize {
         self.held.len()
     }
 
     /// 上一次读是不是走的「续读」路径。
-    pub fn is_from_held(&self) -> bool {
-        self.from_held
-    }
-
     /// 读一遍：先试实时窗口；读不到就刷新保留的元素引用。
     pub fn read(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome, String> {
         let cache = self.cache_request(automation)?;

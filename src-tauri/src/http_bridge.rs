@@ -126,7 +126,7 @@ impl BridgeInner {
 
     fn all_items(&self) -> Vec<NotificationItem> {
         let mut v: Vec<NotificationItem> = self.items.values().map(|s| s.item.clone()).collect();
-        v.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        v.sort_by_key(|item| std::cmp::Reverse(item.created_at));
         v
     }
 
@@ -166,6 +166,7 @@ pub struct BridgeState {
     app: tauri::AppHandle,
 }
 
+#[derive(Default)]
 struct BridgeRuntime {
     running: bool,
     port: u16,
@@ -175,16 +176,7 @@ struct BridgeRuntime {
     shutdown_tx: Option<tokio::sync::oneshot::Sender<bool>>,
 }
 
-impl Default for BridgeRuntime {
-    fn default() -> Self {
-        Self {
-            running: false,
-            port: 0,
-            preferred: 0,
-            shutdown_tx: None,
-        }
-    }
-}
+// 四个字段的默认值都是 `bool`/`u16`/`Option` 的零值，直接派生。
 
 static RUNTIME: LazyLock<Mutex<BridgeRuntime>> = LazyLock::new(|| Mutex::new(BridgeRuntime::default()));
 static INNER: LazyLock<Arc<Mutex<BridgeInner>>> =
@@ -232,7 +224,7 @@ fn validate_icon(raw: &str) -> Result<Option<String>, (StatusCode, Json<ErrorRes
         ));
     }
     let payload = value.split_once("base64,").map(|(_, rest)| rest).unwrap_or("");
-    if payload.is_empty() || payload.len() % 4 != 0 {
+    if payload.is_empty() || !payload.len().is_multiple_of(4) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(ErrorResponse {

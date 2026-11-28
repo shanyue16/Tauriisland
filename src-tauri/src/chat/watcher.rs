@@ -8,7 +8,6 @@
 //!   往上滚动会带出更早的会话，那些不能发（Atrium 同样是 `i < 3`）。
 
 // Phase 4 接通知之前还没有调用方。
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 
@@ -96,11 +95,13 @@ impl<T: ChatSignal + Clone> Delta<T> {
         out
     }
 
-    pub fn is_primed(&self) -> bool {
+        #[cfg(test)]
+pub fn is_primed(&self) -> bool {
         self.primed
     }
 
-    pub fn len(&self) -> usize {
+        #[cfg(test)]
+pub fn len(&self) -> usize {
         self.known.len()
     }
 }

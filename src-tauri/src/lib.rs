@@ -121,7 +121,7 @@ async fn get_notifications(limit: Option<usize>) -> Result<Vec<notifications::No
     db_items.extend(http_items);
     
     // 按 created_at 降序排序，取前 limit 条
-    db_items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    db_items.sort_by_key(|item| std::cmp::Reverse(item.created_at));
     db_items.truncate(limit);
     
     Ok(db_items)
@@ -377,11 +377,9 @@ pub fn run() {
             label,
             event: tauri::WindowEvent::Destroyed,
             ..
-        } if label == "main" => {
-            if !QUITTING.load(Ordering::SeqCst) {
-                eprintln!("[window] main 窗口被销毁 → 自动重建");
-                show_or_create_island(app);
-            }
+        } if label == "main" && !QUITTING.load(Ordering::SeqCst) => {
+            eprintln!("[window] main 窗口被销毁 → 自动重建");
+            show_or_create_island(app);
         }
         _ => {}
     });

@@ -795,7 +795,7 @@ pub fn get_music_info_blocking() -> Result<MusicInfo, String> {
         timeline_valid = raw_dur > 0.0 || raw_pos > 0.0;
 
         if let Ok(lut) = timeline.LastUpdatedTime() {
-            let lut_ms = (lut.UniversalTime as i64 - 116444736000000000) / 10_000;
+            let lut_ms = (lut.UniversalTime - 116444736000000000) / 10_000;
             info.timeline_lut = Some(lut_ms);
         }
     }
@@ -873,7 +873,7 @@ pub fn control_music_blocking(action: &str) -> Result<(), String> {
         "toggle" => {
             let is_playing = session.GetPlaybackInfo().ok()
                 .and_then(|p| p.PlaybackStatus().ok())
-                .map(|s| playback_status_to_bool(s))
+                .map(playback_status_to_bool)
                 .unwrap_or(false);
             if is_playing { session.TryPauseAsync() } else { session.TryPlayAsync() }
         }
