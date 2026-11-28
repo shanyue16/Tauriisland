@@ -4382,7 +4382,7 @@ dependencies = [
 
 [[package]]
 name = "tauriisland"
-version = "26.10.1801"
+version = "26.11.2801"
 dependencies = [
  "axum",
  "base64 0.22.1",

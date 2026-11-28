@@ -1,4 +1,5 @@
 import logo from "../../assets/logo.png";
+import { APP_STACK_LINE, APP_VERSION } from "../../config/appInfo";
 import { useI18n } from "../../i18n";
 
 export default function About() {
@@ -17,7 +18,7 @@ export default function About() {
         </div>
         <div className="text-[14px] font-semibold">Tauriisland</div>
         <div className="text-[11px] opacity-50 mt-1">{t("settings.about.subtitle")}</div>
-        <div className="text-[10px] opacity-40 mt-1">{t("settings.about.version", { version: "0.1.0" })}</div>
+        <div className="text-[10px] opacity-40 mt-1">{t("settings.about.version", { version: APP_VERSION })}</div>
       </div>
 
       <div
@@ -28,7 +29,7 @@ export default function About() {
       </div>
 
       <div className="text-[10px] opacity-40 text-center">
-        {t("settings.about.stack")}
+        {t("settings.about.stack", { stack: APP_STACK_LINE })}
       </div>
 
       <div className="text-[10px] opacity-40 text-center">
