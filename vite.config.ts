@@ -22,6 +22,10 @@ export default defineConfig({
         // 连带 `tauri dev` 报 "beforeDevCommand terminated"。忽略这些临时物。
         "**/.*.tmpdir/**",
         "**/*.tmp",
+        // Temp/ 是调研与探针工作区（临时 crate、截图、日志都在里面）。
+        // 里面的 `Temp/uia-spike/target/**` 会在 cargo 链接时锁住 build_script_build.exe，
+        // chokidar 拿到 EBUSY 同样会打挂 vite。整个 Temp 都不参与 HMR。
+        "**/Temp/**",
       ],
     },
   },
