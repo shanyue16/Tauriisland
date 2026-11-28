@@ -191,7 +191,7 @@ export interface Settings {
   /**
    * 日程/闹钟通知开关。
    * ⚠️ 本期只落字段与开关，**没有真实触发器** —— 日程数据来源尚未定义。
-   * 接入日程模块后由它读取本开关，届时再补调用方（见 docs/notifications-plan.md §3.7）。
+   * 接入日程模块后由它读取本开关，届时再补调用方（见 Temp/plans/notifications-plan.md §3.7）。
    */
   notifyOnAlarm: boolean;
   /** 是否向 Windows 推送系统通知（关掉＝只在岛内提醒，不发系统横幅） */

@@ -20,7 +20,7 @@
  *   `wordByWord` 只表示**原生逐字(true) vs 合成(false)** —— 不能拿「有没有 words」当判据
  * - 接口未启用 / 端口被占 = **连接失败、拿不到状态码**
  *
- * ## 接入三原则（见 docs/plan-playback-api-integration.md）
+ * ## 接入三原则（见 Temp/plans/plan-playback-api-integration.md）
  * ① **曲目匹配**：与 SMTC 曲目对不上就整份丢弃（用 `isSameTrack`）
  * ② **可降级**：任何失败都必须静默返回 null，让 `lyrics.ts` 继续走原来的网络级联
  * ③ **过滤**：标题卡 / 零长度行 / `......` 占位行展示前都要去掉

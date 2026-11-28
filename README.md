@@ -434,14 +434,14 @@ src-tauri/               后端（Rust）
   src/hotkeys.rs         全局快捷键（RegisterHotKey）
   capabilities/          网络与权限白名单
 public/sounds/           内置通知音与闹钟音
-docs/                    设计与计划文档
+docs/                    设计稿与功能说明
 ```
 
 ## 文档
 
-- [播放 API 接入计划与实测契约](docs/plan-playback-api-integration.md) —— 各本机接口的字段、坑与取舍（改这部分前先读）
+`docs/` 只放面向读者的项目文档；交接记录与实现计划属于工作文档，不进仓库。
+
 - [日程与提醒](docs/schedule-reminders.md) —— 数据模型、重复规则、单次例外、`.ics` 映射与提醒语义（改这部分前先读）
-- [通知功能方案](docs/notifications-plan.md) —— 通知数据库结构、性能实测与视觉口径
 - [音乐页版式稿](docs/music-layout.html) —— 单文件可交互，改版式前可先在浏览器里调数值
 - [动态岛设计稿](docs/superpowers/specs/2026-10-06-dynamic-island-design.md)
 

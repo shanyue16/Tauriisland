@@ -4,7 +4,7 @@
  * 与 `services/lyricsProviders/` 是同一层级的东西：那边从**网络**找歌词，
  * 这边从**用户本机跑着的第三方程序**取「现在在放什么 + 歌词」。
  *
- * ## 三条边界（见 docs/plan-playback-api-integration.md §0，不可越）
+ * ## 三条边界（见 Temp/plans/plan-playback-api-integration.md §0，不可越）
  * 1. **只当客户端**：调已存在的本机 API（HTTP 为主），
  *    不做进程内存读取 / CDP / Hook 注入 / 音频回环 —— 那是那些第三方程序自己的活。
  * 2. **不是硬依赖**：没装、没启动、端口不通 → 一律静默降级到现有 SMTC + 歌词级联，
@@ -23,7 +23,7 @@
  * 只有核对过「Stage 报的曲目就是我们正在放的这首」时才发给它，否则一律回退 SMTC。
  *
  * ## 当前实现进度
- * P0 只落地本契约文件；各源实现按 `docs/plan-playback-api-integration.md`
+ * P0 只落地本契约文件；各源实现按 `Temp/plans/plan-playback-api-integration.md`
  * 的 P1（Folia 32109）→ P2（Now Playing 9863）→ P3（Nexus 8765）逐个补齐。
  */
 

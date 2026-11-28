@@ -132,7 +132,7 @@ async fn get_notifications(limit: Option<usize>) -> Result<Vec<notifications::No
 /// 这样"新消息出现"的延迟 ≈ 高频间隔，而不是完整读取的间隔。
 ///
 /// 变化时顺带 emit `notifications://changed` 事件，供**通知弹窗**订阅
-/// （尚未接 UI，见 docs/notifications-plan.md 的"新通知提醒"）。
+/// （尚未接 UI，见 Temp/plans/notifications-plan.md 的"新通知提醒"）。
 #[derive(serde::Serialize)]
 struct FingerprintResult {
     changed: bool,
@@ -170,7 +170,7 @@ async fn check_notifications(app: tauri::AppHandle) -> Result<FingerprintResult,
 /// 走 tauri-plugin-notification（内部是 notify-rust）。desktop 端只支持
 /// title/body/icon/sound，`schedule`/`group`/action 一律被忽略。
 ///
-/// 注意两点（实测插件源码，见 docs/notifications-plan.md §3.5）：
+/// 注意两点（实测插件源码，见 Temp/plans/notifications-plan.md §3.5）：
 /// ① `request_permission()` 在 desktop 上直接返回 Granted、不弹系统提示，所以
 ///    调用方不需要做权限引导 UI；
 /// ② 插件只在 exe 所在目录**不以 `\target\debug` / `\target\release` 结尾**时才设置

@@ -15,6 +15,9 @@ node_modules/
 # 前端构建产物
 dist/
 
+#文档
+# 交接/计划等工作文档放在仓库外的 Temp/（见下方 Temp/ 整目录忽略）；docs/ 只留面向读者的项目文档
+
 # 系统与环境文件
 .env
 .DS_Store

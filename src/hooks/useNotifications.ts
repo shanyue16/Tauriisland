@@ -32,7 +32,7 @@ function toUnixSeconds(createdAt: number | undefined): number {
 /**
  * 系统通知轮询 hook。
  *
- * 三条设计约束（见 docs/notifications-plan.md §3.3 / §3.6）：
+ * 三条设计约束（见 Temp/plans/notifications-plan.md §3.3 / §3.6）：
  * 1. **只在展开态可见时轮询**：Rust 侧每次完整读取都要复制约 3.3MB 的库快照，
  *    三个页面又是同时 mounted 的（Island 用透明度切换），不 gate 住就会一直读盘。
  * 2. **按 id 增量合并**：整体替换会让列表元素全量重挂载，滚动位置被打断。

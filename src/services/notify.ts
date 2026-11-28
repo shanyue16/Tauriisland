@@ -9,7 +9,7 @@ import { useSettings } from "../stores/settings";
  * 少一份 capabilities 授权面。capabilities 里的 `notification:default` 是给插件自身
  * 注册用的（Rust 侧直接调用不走 IPC 权限）。
  *
- * 已知平台行为（实测插件源码，见 docs/notifications-plan.md §3.5）：
+ * 已知平台行为（实测插件源码，见 Temp/plans/notifications-plan.md §3.5）：
  * - desktop 上无需申请权限，`requestPermission()` 直接返回 granted、不弹系统提示
  *   → 不做权限引导 UI；
  * - 通知撤回在 Windows 上是空实现 → 不提供"撤回"能力；

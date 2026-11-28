@@ -71,7 +71,7 @@ export function fromRaw(raw: RawNotificationItem): NotificationItem {
  * 理由：用户点"不再显示该应用"时写入的是 appId，但他在设置页里可能想手输
  * "QQ" 这种显示名；两个都认最符合直觉，也覆盖"同一应用换了上报标识"的情况。
  *
- * 黑名单为空 = 不过滤（默认全读，见 docs/notifications-plan.md §3.6）。
+ * 黑名单为空 = 不过滤（默认全读，见 Temp/plans/notifications-plan.md §3.6）。
  */
 export function isBlacklisted(item: NotificationItem, blacklist: string[]): boolean {
   if (blacklist.length === 0) return false;

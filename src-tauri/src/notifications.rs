@@ -3,7 +3,7 @@
 //! 为什么不用官方 API：`Windows.UI.Notifications.Management.UserNotificationListener`
 //! 需要在 MSIX 包清单里声明 User Notification Listener capability，本项目是未打包的
 //! Tauri 应用（只有 tauri.conf.json），拿不到该能力，`RequestAccessAsync()` 必然被拒。
-//! 详见 `docs/notifications-plan.md` §1.4。
+//! 详见 `Temp/plans/notifications-plan.md` §1.4。
 //!
 //! 三个实测关键点（照交接文档做会错，见 plan §1、§2）：
 //! 1. 正文就在 `Notification.Payload`（BLOB 存明文 XML），不在什么 `NotificationBinding`
