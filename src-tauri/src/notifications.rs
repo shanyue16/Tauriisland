@@ -348,9 +348,14 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
             "SELECT n.Id,
                     COALESCE(h.PrimaryId, '') AS app_id,
                     COALESCE(n.Payload, '')   AS payload,
-                    COALESCE(n.ArrivalTime, 0) AS arrival
+                    COALESCE(n.ArrivalTime, 0) AS arrival,
+                    COALESCE(a.AssetValue, '') AS icon_uri
              FROM Notification n
              LEFT JOIN NotificationHandler h ON h.RecordId = n.HandlerId
+             -- IconUri 是应用自己注册的图标（ToastCollection 走这条，实测 Edge 扩展
+             -- 存的是 ms-appdata:///local/ToastCollectionIcons/<guid>.png）。可能没有。
+             LEFT JOIN HandlerAssets a
+                    ON a.HandlerId = n.HandlerId AND a.AssetKey = 'IconUri'
              WHERE n.Type = 'toast'
              ORDER BY n.ArrivalTime DESC
              LIMIT ?1",
@@ -363,19 +368,23 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
             let app_id: String = row.get(1)?;
             let payload_blob: Vec<u8> = row.get(2)?;
             let arrival: i64 = row.get(3)?;
-            Ok((id, app_id, payload_blob, arrival))
+            let icon_uri: String = row.get(4)?;
+            Ok((id, app_id, payload_blob, arrival, icon_uri))
         })
         .map_err(|e| format!("查询失败: {}", e))?;
 
     let mut items = Vec::new();
     for row in rows {
-        let (id, app_id, payload_blob, arrival) =
+        let (id, app_id, payload_blob, arrival, icon_uri) =
             row.map_err(|e| format!("读取行失败: {}", e))?;
 
         // payload 是明文 XML（实测）。非 UTF-8 时用 lossy，解析容错优先于报错。
         let payload = String::from_utf8_lossy(&payload_blob).to_string();
         let (title, body) = parse_toast(&payload);
         let app_name = friendly_name(&app_id, &payload);
+        // 图标：DB 里的 IconUri 优先，取不到再查 AUMID 注册表项；都没有就留空
+        // （前端不带图标位，版式自然回退成没有图标的样子）。
+        let icon = crate::icons::for_toast(&app_id, &icon_uri);
 
         items.push(NotificationItem {
             id,
@@ -387,7 +396,7 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
             kind: "toast".to_string(),
             source: "toast".to_string(),
             external_id: None,
-            icon: None,
+            icon,
         });
     }
 

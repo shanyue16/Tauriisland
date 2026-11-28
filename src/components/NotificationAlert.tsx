@@ -45,8 +45,9 @@ export default function NotificationAlert({ item, ref }: NotificationAlertProps)
             height: 32,
             borderRadius: 8,
             objectFit: "cover",
-            // 上下居中：提醒可能只有 1 行也可能 3 行，顶部对齐会让图标看着"飘"在上沿
-            alignSelf: "center",
+            // 顶部对齐：与「应用名」那一行齐平。用户实测居中对齐时图标整体偏下
+            // （上边距 34px、下边距 25px），一行的短通知里尤其明显。
+            alignSelf: "flex-start",
           }}
         />
       )}

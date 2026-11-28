@@ -7,6 +7,7 @@ mod chat;
 mod fullscreen;
 mod hotkeys;
 mod http_bridge;
+mod icons;
 mod notifications;
 mod single_instance;
 mod smtc;

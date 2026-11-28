@@ -50,6 +50,8 @@ windows = { version = "0.58", features = [
   "Storage_Streams",
   "Win32_Foundation",
   "Win32_System_Com",
+  # 读 HKCU\Software\Classes\AppUserModelId\<aumid>\IconUri：标准通知的应用图标只有这条路
+  "Win32_System_Registry",
   # 单实例守卫：CreateEventW/OpenEventW/SetEvent/WaitForSingleObject 在 Win32::System::Threading 下
   # 其签名里带 SECURITY_ATTRIBUTES，缺 Win32_Security 时这几个函数不会被导出（unresolved import）。
   "Win32_System_Threading",
