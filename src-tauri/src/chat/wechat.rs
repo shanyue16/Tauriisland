@@ -15,8 +15,6 @@
 // 先整体放行，免得每次 `cargo check` 都刷一屏 never used。
 #![allow(dead_code)]
 
-use std::collections::HashMap;
-
 use serde::Serialize;
 use windows::Win32::UI::Accessibility::IUIAutomation;
 
@@ -293,66 +291,21 @@ pub fn snapshot() -> Result<Vec<ChatRow>, String> {
     uia::on_uia_thread(move |automation| read_rows(automation, &win))
 }
 
-// ── 增量判定 ────────────────────────────────────────────────
+// ── 增量判定（共用 watcher） ────────────────────────────────
 
-/// 一条该发提醒的新消息。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct NewMessages {
-    pub row: ChatRow,
-    /// 本轮新增的未读数（`[4条]` → 原来是 1，现在 delta=3）。
-    pub delta: u32,
-}
+pub use super::watcher::{Change as NewMessages, Delta as Watcher};
 
-/// 会话列表的差分器：跨轮次记住每行的未读数，只在上升时产出事件。
-#[derive(Debug, Default)]
-pub struct Watcher {
-    known: HashMap<String, ChatRow>,
-    primed: bool,
-}
-
-impl Watcher {
-    pub fn new() -> Self {
-        Self::default()
+impl super::watcher::ChatSignal for ChatRow {
+    fn key(&self) -> &str {
+        &self.key
     }
 
-    /// 喂一轮快照，返回这一轮要提醒的会话。
-    ///
-    /// 第一轮只建基线（返回空）—— 首次读取时列表里本来就有一堆历史未读，
-    /// 直接发就是把用户手机里没看过的全弹一遍。
-    pub fn observe(&mut self, rows: Vec<ChatRow>) -> Vec<NewMessages> {
-        let mut out = Vec::new();
-
-        if !self.primed {
-            for row in rows {
-                self.known.insert(row.key.clone(), row);
-            }
-            self.primed = true;
-            return out;
-        }
-
-        for row in rows {
-            if let Some(prev) = self.known.get(&row.key) {
-                if row.unread > prev.unread && !row.muted {
-                    out.push(NewMessages {
-                        delta: row.unread - prev.unread,
-                        row: row.clone(),
-                    });
-                }
-            }
-            // 新出现的行（向上滚动加载更早的会话、或刚新建的会话）不发提醒，
-            // 只进基线；否则第一次滚动就会刷出一串假卡。
-            self.known.insert(row.key.clone(), row);
-        }
-
-        out
+    fn unread(&self) -> u32 {
+        self.unread
     }
 
-    pub fn is_primed(&self) -> bool {
-        self.primed
-    }
-
-    pub fn len(&self) -> usize {
-        self.known.len()
+    fn muted(&self) -> bool {
+        self.muted
     }
 }
 

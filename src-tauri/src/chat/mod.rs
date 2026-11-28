@@ -9,7 +9,9 @@
 //! `chat_probe` 是保留在 app 里的探针：以后现场排查不用再单开一个 crate，
 //! 直接 `invoke("chat_probe")` 就能拿到窗口清单与各查询的计数、耗时、前几行文本。
 
+pub mod feishu;
 pub mod uia;
+pub mod watcher;
 pub mod wechat;
 
 use std::time::Instant;
@@ -255,5 +257,48 @@ mod probe_tests {
             let total = target["control_impossible_class"]["total"].as_u64().unwrap_or(1);
             assert_eq!(total, 0, "{}: 不可能存在的类名命中了，其它计数全部作废", target["title"]);
         }
+    }
+
+    /// 飞书主窗口整棵树落盘：看「会话行」到底挂在哪一类节点上。
+    ///
+    /// census 的类名直方图里出现过 `NewMessageContextMenuTrigger … message-section-chat`，
+    /// 但直方图里的类名被我截断了。这个用例把每个节点的 class / autoid / Name 首行
+    /// 打出来，必要时再决定用哪个类名做条件。
+    #[test]
+    #[ignore = "需要普通终端（Medium 完整性）：沙箱里 UIA 跨进程树遍历被阻断"]
+    fn dump_feishu_tree() {
+        let feishu = pick_targets(&uia::enum_windows(), None)
+            .into_iter()
+            .find(|w| w.title == "飞书")
+            .expect("没找到飞书主窗口");
+
+        let query = uia::on_uia_thread(move |automation| {
+            let truth = uia::true_condition(automation)?;
+            uia::query(automation, &feishu, &truth, 400)
+        })
+        .expect("查询失败");
+
+        println!("\n=== 飞书 {} 个节点（前 {} 条） ===", query.total, query.rows.len());
+        for (index, row) in query.rows.iter().enumerate() {
+            let head = row.raw_name.lines().next().unwrap_or("");
+            println!(
+                "{:>3}. [{:>5}] autoid=[{}] {}",
+                index + 1,
+                row.control_type,
+                row.automation_id,
+                head
+            );
+            if !row.class_name.is_empty() {
+                println!("      class={}", row.class_name);
+            }
+        }
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Temp")
+            .join("feishu-tree.json");
+        let json = serde_json::to_string_pretty(&query_json(query)).expect("序列化失败");
+        std::fs::write(&path, json).expect("写文件失败");
+        println!("\n已写入 {}", path.display());
     }
 }
