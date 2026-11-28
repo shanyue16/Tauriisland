@@ -87,8 +87,8 @@ pub fn parse_row(raw: &str, automation_id: &str) -> ChatRow {
         [only] => split_single_segment(only),
         [first, rest @ ..] => (first.to_string(), rest.join(" ")),
     };
-    row.title = title.trim().to_string();
-    row.preview = preview.trim().to_string();
+    row.title = strip_rich_text(title.trim());
+    row.preview = strip_rich_text(preview.trim());
     row.key = if row.automation_id.is_empty() {
         row.title.clone()
     } else {
@@ -239,6 +239,36 @@ fn split_single_segment(text: &str) -> (String, String) {
         ),
         None => (text.trim().to_string(), String::new()),
     }
+}
+
+/// 微信偶尔把富文本标记塞进 Name：实测有一条摘要长这样
+/// `<span style="color: var(--g-normal-font-color);">行测，申论范文</span>…`。
+/// 直接拿去当通知正文很难看，所以剥掉标签、还原常见实体、压掉多余空白。
+fn strip_rich_text(text: &str) -> String {
+    if !text.contains('<') && !text.contains('&') {
+        return text.to_string();
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' if !in_tag => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if in_tag => {}
+            _ => out.push(ch),
+        }
+    }
+
+    let unwrapped = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+
+    unwrapped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // ── 读取 ────────────────────────────────────────────────────
@@ -442,6 +472,28 @@ mod tests {
     }
 
     #[test]
+    fn rich_text_markup_is_stripped() {
+        // 实测原文：摘要里带着富文本标记
+        let raw = "洛阳华图~杜老师19937279582\n乖，国考考场分布图，还有<span style=\"color: var(--g-normal-font-color);\">行测，申论范文，政治理论的考前30分</span>，要不？\n14:55";
+        let parsed = parse_row(raw, "");
+        assert_eq!(parsed.title, "洛阳华图~杜老师19937279582");
+        assert_eq!(parsed.time, "14:55");
+        assert!(
+            !parsed.preview.contains('<') && !parsed.preview.contains("span"),
+            "标签没剥干净：{}",
+            parsed.preview
+        );
+        assert!(
+            parsed.preview.starts_with("乖，国考考场分布图") && parsed.preview.contains("行测"),
+            "正文被吃掉了：{}",
+            parsed.preview
+        );
+
+        assert_eq!(strip_rich_text("a&nbsp;b"), "a b");
+        assert_eq!(strip_rich_text("1 &lt; 2"), "1 < 2");
+    }
+
+    #[test]
     fn watcher_only_fires_on_unread_rise() {
         let mut watcher = Watcher::new();
 
@@ -470,6 +522,96 @@ mod tests {
         // 新出现的行（滚动加载/新建会话）→ 不发
         assert!(watcher.observe(vec![row("C", "id_c", 7, false)]).is_empty());
         assert_eq!(watcher.len(), 3);
+    }
+
+    /// 真机：验证「先显示一次 → 收进托盘仍可读」这个 priming 效应。
+    ///
+    /// 会临时把微信窗口显示出来（`SW_SHOWNOACTIVATE`，不抢焦点），验证完再藏回去。
+    /// ```
+    /// cargo test --manifest-path E:\Project\Tauriisland\src-tauri\Cargo.toml \
+    ///     --lib chat::wechat::tests::probe_hidden_priming -- --include-ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "需要微信在线；会临时显示微信窗口（不抢焦点）"]
+    fn probe_hidden_priming() {
+        use std::time::Duration;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOW,
+            SW_SHOWNOACTIVATE,
+        };
+
+        fn poll<F>(read: &F, steps: usize)
+        where
+            F: Fn() -> (bool, usize, usize),
+        {
+            for step in 1..=steps {
+                std::thread::sleep(Duration::from_millis(500));
+                let (visible, plain, cells) = read();
+                println!(
+                    "  +{}ms visible={visible} plain={plain} rows={cells}",
+                    step * 500
+                );
+                if cells > 0 {
+                    return;
+                }
+            }
+        }
+
+        // 每次重新枚举窗口，把 WindowInfo 移进闭包（on_uia_thread 要求 'static）
+        let read_now = || -> (bool, usize, usize) {
+            let win = find_window().expect("没找到微信窗口");
+            let visible = win.visible;
+            let (plain, cells) = uia::on_uia_thread(move |automation| {
+                let plain = uia::plain_descendant_count(automation, &win)
+                    .map(|(total, _)| total)
+                    .unwrap_or(0);
+                let cells = read_rows(automation, &win).map(|rows| rows.len()).unwrap_or(0);
+                Ok((plain, cells))
+            })
+            .unwrap_or((0, 0));
+            (visible, plain, cells)
+        };
+
+        let (visible, _, initial) = read_now();
+        println!("初始: visible={visible} rows={initial}");
+        let win = find_window().expect("没找到微信窗口");
+        let hwnd = win.hwnd();
+
+        if initial == 0 {
+            // 上一档：只显示、不激活
+            println!("档 1: ShowWindow(SW_SHOWNOACTIVATE) → {:?}", unsafe {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+            });
+            poll(&read_now, 8);
+
+            if read_now().2 == 0 {
+                // 下一档：真正激活一次（等于用户点一下主窗口）
+                let previous = unsafe { GetForegroundWindow() };
+                println!("档 2: ShowWindow(SW_SHOW) + SetForegroundWindow");
+                unsafe { ShowWindow(hwnd, SW_SHOW) };
+                unsafe { SetForegroundWindow(hwnd) };
+                poll(&read_now, 10);
+                if !previous.is_invalid() {
+                    unsafe { SetForegroundWindow(previous) };
+                    println!("已把前台窗口还给 {:?}", previous.0);
+                }
+            }
+        }
+
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        std::thread::sleep(Duration::from_millis(900));
+        let hidden = snapshot().unwrap_or_default();
+        println!("隐藏后: rows={}", hidden.len());
+        for row in &hidden {
+            println!(
+                "  标题={} 未读={} 免打扰={} 时间={} 摘要={}",
+                row.title, row.unread, row.muted, row.time, row.preview
+            );
+        }
+        assert!(
+            !hidden.is_empty(),
+            "隐藏后一行都读不到：说明托盘态没有 UIA 树"
+        );
     }
 
     /// 真机：读一遍会话列表，落盘 + 打印每行的原始分行结构。
