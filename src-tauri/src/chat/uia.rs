@@ -12,12 +12,15 @@
 //!    窗口一律 `EnumWindows` 找，元素一律 `ElementFromHandle` 拿，遍历只遍历该窗口子树。
 //! 3. **类名 / 标题只信 `EnumWindows` 的结果**：`ElementFromHandle` 返回的元素
 //!    `CurrentClassName()` 会失败（微信和飞书实测都拿到 `<err>`），别拿它做判断。
+//! 4. **UIA 客户端进程内串行**：两个线程同时初始化客户端会拿到
+//!    `E_FAIL (0x80004005)`（"未指定的错误"），一律走 `on_uia_thread`（内部有全局锁）。
 //!
 //! 还有一条与代码无关、但会让人误判的：**低完整性（Low IL）进程只看得到 HWND 代理层**，
 //! 在这种进程里对微信做 `FindAll(Descendants)` 只返回 2 个节点，看起来像"UIA 不通"。
 //! 本应用是正常用户态进程（Medium），不受影响；但独立探针一定要在普通终端里跑。
 
 use std::cell::RefCell;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::core::VARIANT;
@@ -179,15 +182,31 @@ pub fn create_automation() -> Result<IUIAutomation, String> {
     }
 }
 
+/// 进程内串行化 UIA 客户端。
+///
+/// **为什么必须串行**：`IUIAutomation` 的首次初始化不是可重入的 —— 两个线程同时
+/// `CoCreateInstance` / `CreateTrueCondition`，后到的那个会拿到
+/// `E_FAIL (0x80004005)`，报错信息还只是「未指定的错误」。
+/// 实测：`cargo test` 默认多线程跑 6 个用例时，第一个 UIA 用例通过、并发的三个全挂；
+/// 加 `--test-threads=1` 就全过。
+///
+/// 生产上 Phase 4 会有微信、飞书两个 reader 各自起线程，同样会撞上，所以在客户端
+/// 这一层收口，而不是靠调用方自觉。单次遍历 11~35 ms，串行成本可以忽略。
+static UIA_LOCK: Mutex<()> = Mutex::new(());
+
 /// 在**独立线程**上跑一段 UIA 作业：该线程负责 COM 初始化与反初始化。
 ///
 /// 调用方拿到的闭包参数是已建好的 `IUIAutomation`。闭包里可以反复查询多个窗口，
 /// 但**不要**并发遍历同一个窗口（UIA 内部会串行化，并发只会互相拖慢）。
+///
+/// 进程内是串行的（见 [`UIA_LOCK`]）：前一个作业返回之前，下一个不会开始。
 pub fn on_uia_thread<T, F>(job: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce(&IUIAutomation) -> Result<T, String> + Send + 'static,
 {
+    let _serial = UIA_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let handle = std::thread::Builder::new()
         .name(String::from("uia-reader"))
         .spawn(move || {
