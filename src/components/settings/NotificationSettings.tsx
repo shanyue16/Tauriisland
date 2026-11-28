@@ -765,12 +765,6 @@ function ChatSourcesCard() {
         onChange={(v) => updateSettings({ notifyWeChat: v })}
       />
       {statusLine("wechat", settings.notifyWeChat)}
-      <ToggleRow
-        label={t("settings.notification.chatKeepReadable")}
-        hint={t("settings.notification.chatKeepReadableHint")}
-        value={settings.keepWechatReadable}
-        onChange={(v) => updateSettings({ keepWechatReadable: v })}
-      />
     </div>
   );
 }

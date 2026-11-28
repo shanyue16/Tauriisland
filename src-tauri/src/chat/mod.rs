@@ -252,9 +252,6 @@ const HINT_TTL_SECS: i64 = 600;
 pub struct Switches {
     pub wechat: bool,
     pub feishu: bool,
-    /// B 方案：微信收进托盘后把窗口挪到屏幕外驻留，好继续读到正文。
-    /// 默认关 —— 它会抢一次前台焦点。
-    pub keep_readable: bool,
 }
 
 impl Default for Switches {
@@ -262,17 +259,11 @@ impl Default for Switches {
         Self {
             wechat: true,
             feishu: true,
-            keep_readable: false,
         }
     }
 }
 
 static SWITCHES: LazyLock<Mutex<Switches>> = LazyLock::new(|| Mutex::new(Switches::default()));
-
-/// 开关 B 方案（微信收进托盘后仍在屏幕外驻留）。
-pub fn set_keep_readable(enabled: bool) {
-    SWITCHES.lock().unwrap_or_else(|e| e.into_inner()).keep_readable = enabled;
-}
 
 pub fn switches() -> Switches {
     *SWITCHES.lock().unwrap_or_else(|e| e.into_inner())
@@ -337,8 +328,6 @@ fn watch_wechat(app: &AppHandle) {
     let mut delta = wechat::Watcher::new();
     // 边沿触发：只在「读不到」的第一次发一次状态事件与提示卡，避免每秒刷一遍。
     let mut reported_needs_prime = false;
-    // B 方案下被挪到屏幕外的那个窗口（None = 没挪）。
-    let mut parked: Option<wechat::Parked> = None;
 
     loop {
         std::thread::sleep(POLL_INTERVAL);
@@ -353,22 +342,6 @@ fn watch_wechat(app: &AppHandle) {
                 if reported_needs_prime {
                     reported_needs_prime = false;
                     emit_status(app, "wechat", "ok", Some(outcome.rows.len()));
-                }
-
-                // 用户自己把微信叫回前台了 → 先把窗口挪回原位置，别跟他抢。
-                if let Some(current) = parked {
-                    if wechat::is_foreground(current.hwnd) {
-                        wechat::unpark(&current);
-                        parked = None;
-                    }
-                }
-
-                // 隐藏态 + 开了 B 方案 + 还没挪过 → 激活一次让树重建，然后挪到屏幕外。
-                if outcome.from_held && parked.is_none() && switches().keep_readable {
-                    match wechat::park_offscreen() {
-                        Ok(current) => parked = Some(current),
-                        Err(err) => eprintln!("[chat] 微信屏幕外驻留失败: {err}"),
-                    }
                 }
 
                 // 无论发不发提醒，都要把基线推进一步 —— 否则「前台时看过的消息」

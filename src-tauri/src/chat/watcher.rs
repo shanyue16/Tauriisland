@@ -15,8 +15,9 @@ use std::collections::HashMap;
 /// 新出现的一行最多允许排在前面第几行才当作「刚来的消息」。
 ///
 /// 滚动加载带出来的旧会话出现在列表下方；真正的新会话会把未读顶到最上面。
-/// 3 是 Atrium 实测取的值，放宽会让滚动误报，收紧会漏掉置顶项较多的用户。
-const NEW_ROW_TOP: usize = 3;
+/// 取 9 = 微信会话列表的第一页（置顶项也在第一页里），既覆盖置顶较多的用户，
+/// 又能挡住往下滚动时翻出来的旧会话。
+const NEW_ROW_TOP: usize = 9;
 
 /// 差分器需要从一行里读到的三件事。
 pub trait ChatSignal {
@@ -164,22 +165,19 @@ mod tests {
     }
 
     #[test]
-    fn new_rows_below_top_do_not_fire() {
+    fn new_rows_below_first_page_do_not_fire() {
         let mut delta: Delta<Item> = Delta::new();
-        delta.observe(vec![
-            item("a", 0, false),
-            item("b", 0, false),
-            item("c", 0, false),
-        ]);
-        // 往上滚动会冒出更早的会话，排在后面 → 不能当新消息
-        let fired = delta.observe(vec![
-            item("a", 0, false),
-            item("b", 0, false),
-            item("c", 0, false),
-            item("old", 7, false),
-        ]);
+        let page: Vec<Item> = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+            .iter()
+            .map(|k| item(k, 0, false))
+            .collect();
+        delta.observe(page.clone());
+        // 往下滚动会冒出更早的会话，落在第一页（9 行）之后 → 不能当新消息
+        let mut next = page;
+        next.push(item("old", 7, false));
+        let fired = delta.observe(next);
         assert!(fired.is_empty(), "滚动带出的旧会话不能发");
-        assert_eq!(delta.len(), 4);
+        assert_eq!(delta.len(), 10);
     }
 
     #[test]

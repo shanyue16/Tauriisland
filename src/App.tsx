@@ -111,9 +111,8 @@ function useChatWatchSync() {
 
     const apply = () => {
       if (cancelled) return;
-      const { notifyFeishu, notifyWeChat, keepWechatReadable } =
-        useSettings.getState().settings;
-      const key = `${notifyFeishu}:${notifyWeChat}:${keepWechatReadable}`;
+      const { notifyFeishu, notifyWeChat } = useSettings.getState().settings;
+      const key = `${notifyFeishu}:${notifyWeChat}`;
       if (key === applied) return;
       applied = key;
 
@@ -125,11 +124,6 @@ function useChatWatchSync() {
           console.error(`set_chat_watch(${kind}) failed:`, e);
         });
       }
-      void invoke("set_chat_keep_readable", { enabled: keepWechatReadable }).catch(
-        (e) => {
-          console.error("set_chat_keep_readable failed:", e);
-        },
-      );
     };
 
     void settingsReady.then(apply);

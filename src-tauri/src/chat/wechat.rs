@@ -20,10 +20,8 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationCacheRequest};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow,
-    GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
-    SW_SHOW, WS_EX_DLGMODALFRAME,
+    GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
+    GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, WS_EX_DLGMODALFRAME,
 };
 
 use super::uia::{self, WindowInfo};
@@ -465,72 +463,6 @@ impl Reader {
 /// - `None`：都不满足，正常判新。
 ///
 /// 前三种都要**只同步基线、不发提醒** —— 用户正盯着微信时，岛再弹一张卡是噪音。
-/// 被挪到屏幕外驻留的微信窗口，以及它原来的位置（用户回来时要还原）。
-#[derive(Clone, Copy, Debug)]
-pub struct Parked {
-    pub hwnd: HWND,
-    pub rect: windows::Win32::Foundation::RECT,
-}
-
-/// 把微信主窗口「激活一次 → 挪到屏幕外 → 保持可见」。
-///
-/// 微信的 UIA 树只在窗口**可见**时存在；它自己收进托盘会把树拆掉，而且事后
-/// 光 `SW_SHOWNOACTIVATE` 救不回来（实测只回来 1 个壳节点），必须先激活让它重建。
-/// 屏幕外（-4000,-4000）的窗口仍是可见状态，树保持完好，用户也看不见。
-///
-/// 代价：会抢一次前台焦点。只在用户显式打开「保持会话列表可读」时才调用。
-pub fn park_offscreen() -> Result<Parked, String> {
-    let win = find_window().ok_or_else(|| String::from("没找到微信主窗口"))?;
-    let hwnd = win.hwnd();
-    let mut rect = windows::Win32::Foundation::RECT::default();
-    unsafe {
-        GetWindowRect(hwnd, &mut rect).map_err(|e| format!("GetWindowRect 失败: {e}"))?;
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-        }
-        let previous = GetForegroundWindow();
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        let park = SetWindowPos(
-            hwnd,
-            None,
-            -4000,
-            -4000,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-        // 焦点还给用户，窗口留在屏幕外。
-        if !previous.is_invalid() {
-            let _ = SetForegroundWindow(previous);
-        }
-        park.map_err(|e| format!("把微信挪到屏幕外失败: {e}"))?;
-    }
-    Ok(Parked { hwnd, rect })
-}
-
-/// 用户自己把微信叫回前台时，把窗口挪回原来的位置。
-pub fn unpark(parked: &Parked) {
-    let width = parked.rect.right - parked.rect.left;
-    let height = parked.rect.bottom - parked.rect.top;
-    unsafe {
-        let _ = SetWindowPos(
-            parked.hwnd,
-            None,
-            parked.rect.left,
-            parked.rect.top,
-            width,
-            height,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-}
-
-/// 这个窗口现在是不是前台窗口。
-pub fn is_foreground(hwnd: HWND) -> bool {
-    unsafe { GetForegroundWindow() == hwnd }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusyState {
     None,

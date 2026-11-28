@@ -264,16 +264,6 @@ export interface Settings {
    * 设置页也会把这一路显示成未就绪。打开一次即可，之后收进托盘也仍然可读。
    */
   notifyWeChat: boolean;
-  /**
-   * 微信收进托盘后是否继续读正文。
-   *
-   * 关（默认）：微信一收起，它给的可访问性文本就只剩「会话名 + N 条新消息」，
-   * 提醒卡也只有这些。
-   *
-   * 开：检测到窗口被收起时，岛会把它激活一次并挪到屏幕外驻留（窗口仍属可见状态，
-   * 用户看不见，树保持完好），正文与时间继续可读。代价是每次收起会抢一次前台焦点。
-   */
-  keepWechatReadable: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -365,8 +355,6 @@ export const DEFAULT_SETTINGS: Settings = {
   // 聊天应用（UIA 读会话列表）：两个来源默认都开；读不到时只提示，不动微信窗口
   notifyFeishu: true,
   notifyWeChat: true,
-  // 默认关：打开会为了继续读正文而抢一次前台焦点
-  keepWechatReadable: false,
 };
 
 export const ANIMATION_DURATION: Record<AnimationSpeed, number> = {
