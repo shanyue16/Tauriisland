@@ -271,6 +271,9 @@ export const zhCN: Dict = {
   "settings.notification.chatStatusOk": "运行中，读到 {count} 个会话",
   "settings.notification.chatStatusNeedsPrime":
     "未就绪：请打开一次微信窗口（之后收起也没关系）",
+  "settings.notification.chatKeepReadable": "收起微信后仍读正文",
+  "settings.notification.chatKeepReadableHint":
+    "关着时微信一收起，它的界面就只给会话名和未读条数，提醒卡也只有这些。打开后岛会在你点 × 的瞬间把窗口挪到屏幕外驻留（看不见，但树保持完好），正文与时间继续可读 —— 代价是每次收起会抢一次前台焦点。",
 
   // ── 设置：关于 ──
   "settings.about.title": "关于",

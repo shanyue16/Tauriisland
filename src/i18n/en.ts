@@ -264,6 +264,9 @@ export const en: Dict = {
   "settings.notification.chatStatusOk": "Running, {count} conversations",
   "settings.notification.chatStatusNeedsPrime":
     "Not ready: open the WeChat window once (hiding it afterwards is fine)",
+  "settings.notification.chatKeepReadable": "Keep reading bodies after hiding WeChat",
+  "settings.notification.chatKeepReadableHint":
+    "When off, hiding WeChat leaves only the conversation name and unread count. When on, the island parks the window offscreen the moment you click X (invisible, but its tree stays alive), so message bodies keep coming — at the cost of one foreground steal per hide.",
 
   // ── Settings: About ──
   "settings.about.title": "About",

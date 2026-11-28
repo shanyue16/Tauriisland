@@ -252,6 +252,9 @@ const HINT_TTL_SECS: i64 = 600;
 pub struct Switches {
     pub wechat: bool,
     pub feishu: bool,
+    /// B 方案：微信收进托盘后把窗口挪到屏幕外驻留，好继续读到正文。
+    /// 默认关 —— 它会抢一次前台焦点。
+    pub keep_readable: bool,
 }
 
 impl Default for Switches {
@@ -259,11 +262,17 @@ impl Default for Switches {
         Self {
             wechat: true,
             feishu: true,
+            keep_readable: false,
         }
     }
 }
 
 static SWITCHES: LazyLock<Mutex<Switches>> = LazyLock::new(|| Mutex::new(Switches::default()));
+
+/// 开关 B 方案（微信收进托盘后仍在屏幕外驻留）。
+pub fn set_keep_readable(enabled: bool) {
+    SWITCHES.lock().unwrap_or_else(|e| e.into_inner()).keep_readable = enabled;
+}
 
 pub fn switches() -> Switches {
     *SWITCHES.lock().unwrap_or_else(|e| e.into_inner())
@@ -306,6 +315,19 @@ fn spawn_named(name: &str, job: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// 微信读者实例：**必须跨轮次保留**，它手里扣着 11 个会话行的元素引用 ——
+/// 微信关到托盘时会同步拆掉可访问性树，只有这些引用还能用 `BuildUpdatedCache` 续读。
+static WECHAT_READER: LazyLock<Mutex<wechat::Reader>> =
+    LazyLock::new(|| Mutex::new(wechat::Reader::new()));
+
+/// 在 UIA 线程上读一轮微信（读者实例留在原地，元素引用不丢）。
+fn read_wechat() -> Result<wechat::ReadOutcome, String> {
+    uia::on_uia_thread(|automation| {
+        let mut reader = WECHAT_READER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        reader.read(automation)
+    })
+}
+
 /// 微信：读会话列表 → 差分 → 发卡。用户在看微信（或弹着对话框）时只同步基线。
 ///
 /// 微信的 UIA 树要「被打开过一次」才存在（交接文档 §9），而它登录时会自动开主窗口，
@@ -315,6 +337,8 @@ fn watch_wechat(app: &AppHandle) {
     let mut delta = wechat::Watcher::new();
     // 边沿触发：只在「读不到」的第一次发一次状态事件与提示卡，避免每秒刷一遍。
     let mut reported_needs_prime = false;
+    // B 方案下被挪到屏幕外的那个窗口（None = 没挪）。
+    let mut parked: Option<wechat::Parked> = None;
 
     loop {
         std::thread::sleep(POLL_INTERVAL);
@@ -324,21 +348,37 @@ fn watch_wechat(app: &AppHandle) {
 
         let busy = wechat::busy_state();
 
-        match wechat::snapshot() {
-            Ok(rows) if !rows.is_empty() => {
+        match read_wechat() {
+            Ok(outcome) if !outcome.rows.is_empty() => {
                 if reported_needs_prime {
                     reported_needs_prime = false;
-                    emit_status(app, "wechat", "ok", Some(rows.len()));
+                    emit_status(app, "wechat", "ok", Some(outcome.rows.len()));
+                }
+
+                // 用户自己把微信叫回前台了 → 先把窗口挪回原位置，别跟他抢。
+                if let Some(current) = parked {
+                    if wechat::is_foreground(current.hwnd) {
+                        wechat::unpark(&current);
+                        parked = None;
+                    }
+                }
+
+                // 隐藏态 + 开了 B 方案 + 还没挪过 → 激活一次让树重建，然后挪到屏幕外。
+                if outcome.from_held && parked.is_none() && switches().keep_readable {
+                    match wechat::park_offscreen() {
+                        Ok(current) => parked = Some(current),
+                        Err(err) => eprintln!("[chat] 微信屏幕外驻留失败: {err}"),
+                    }
                 }
 
                 // 无论发不发提醒，都要把基线推进一步 —— 否则「前台时看过的消息」
                 // 会在下次切走后被当成新消息补发一遍。
-                let events = delta.observe(rows);
+                let events = delta.observe(outcome.rows);
                 if busy.suppresses_notice() || events.is_empty() {
                     continue;
                 }
                 for event in events {
-                    let item = wechat_notice(&event.row);
+                    let item = wechat_notice(&event.row, outcome.from_held);
                     http_bridge::push_external(app, WECHAT_ID_BASE, item, NOTICE_TTL_SECS);
                 }
             }
@@ -363,11 +403,25 @@ fn watch_wechat(app: &AppHandle) {
     }
 }
 
+/// 飞书读者实例：和微信一样必须跨轮次保留（扣住的元素是窗口被收起之后唯一的来源）。
+static FEISHU_READER: LazyLock<Mutex<feishu::Reader>> =
+    LazyLock::new(|| Mutex::new(feishu::Reader::new()));
+
+/// 在 UIA 线程上读一轮飞书。
+fn read_feishu() -> Result<feishu::ReadOutcome, String> {
+    uia::on_uia_thread(|automation| {
+        let mut reader = FEISHU_READER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        reader.read(automation)
+    })
+}
+
 /// 飞书：读会话列表 → 差分 → 发卡。飞书没有可靠的「用户正在看」判据
 /// （它的主窗口一直存在且常驻前台切换），所以不做忙碌抑制。
 fn watch_feishu(app: &AppHandle) {
     let mut delta = feishu::Watcher::new();
     let mut last_error: Option<String> = None;
+    // 只在行数变化时发一次状态事件（设置页要显示「读到 N 个会话」）。
+    let mut reported_rows: Option<usize> = None;
 
     loop {
         std::thread::sleep(POLL_INTERVAL);
@@ -375,10 +429,15 @@ fn watch_feishu(app: &AppHandle) {
             continue;
         }
 
-        match feishu::snapshot() {
-            Ok(rows) => {
+        match read_feishu() {
+            Ok(outcome) => {
                 last_error = None;
-                for event in delta.observe(rows) {
+                let rows = outcome.rows.len();
+                if rows > 0 && reported_rows != Some(rows) {
+                    reported_rows = Some(rows);
+                    emit_status(app, "feishu", "ok", Some(rows));
+                }
+                for event in delta.observe(outcome.rows) {
                     let item = feishu_notice(&event.row);
                     http_bridge::push_external(app, FEISHU_ID_BASE, item, NOTICE_TTL_SECS);
                 }
@@ -445,11 +504,16 @@ fn unix_now() -> i64 {
 /// 微信的一行 → 一条待发通知。
 ///
 /// 正文优先用摘要；摘要为空（只有媒体占位或纯未读）时退回时间，避免空卡片。
-fn wechat_notice(row: &wechat::ChatRow) -> NotificationItem {
-    let body = if row.preview.trim().is_empty() {
+fn wechat_notice(row: &wechat::ChatRow, hidden: bool) -> NotificationItem {
+    // 隐藏态微信只给「会话名 + [N条]」，摘要整段不送 —— 这时退化成「N 条新消息」。
+    let body = if !row.preview.trim().is_empty() {
+        row.preview.clone()
+    } else if hidden && row.unread > 0 {
+        format!("{} 条新消息", row.unread)
+    } else if !row.time.trim().is_empty() {
         row.time.clone()
     } else {
-        row.preview.clone()
+        String::from("有新消息")
     };
     NotificationItem {
         id: 0,
@@ -529,14 +593,35 @@ mod notice_tests {
             at_me: false,
             time: "13:34".into(),
             preview: "清喜官网：sucaizy.com: [图片]".into(),
+            raw_name: String::new(),
         };
-        let item = wechat_notice(&row);
+        let item = wechat_notice(&row, false);
         assert_eq!(item.source, "wechat");
         assert_eq!(item.app_name, "微信");
         assert_eq!(item.title, "资源汇交流群1⃣️5");
         assert_eq!(item.body, "清喜官网：sucaizy.com: [图片]");
         assert_eq!(item.external_id.as_deref(), Some(row.key.as_str()));
         assert_eq!(item.kind, "chat");
+    }
+
+    #[test]
+    fn wechat_notice_hidden_uses_unread_count() {
+        // 隐藏态微信只送「会话名 + [N条]」，摘要与时间都没有 —— 正文退化成条数。
+        let row = wechat::ChatRow {
+            key: "session_item_微信支付".into(),
+            title: "微信支付".into(),
+            automation_id: "session_item_微信支付".into(),
+            unread: 3,
+            muted: false,
+            pinned: false,
+            at_me: false,
+            time: String::new(),
+            preview: String::new(),
+            raw_name: String::new(),
+        };
+        assert_eq!(wechat_notice(&row, true).body, "3 条新消息");
+        // 可见态同一条（摘要正好为空）不该冒充条数。
+        assert_eq!(wechat_notice(&row, false).body, "有新消息");
     }
 
     #[test]
@@ -551,8 +636,9 @@ mod notice_tests {
             at_me: false,
             time: "13:27".into(),
             preview: "   ".into(),
+            raw_name: String::new(),
         };
-        assert_eq!(wechat_notice(&row).body, "13:27");
+        assert_eq!(wechat_notice(&row, false).body, "13:27");
     }
 
     #[test]
@@ -642,6 +728,82 @@ mod probe_tests {
         let path = write_report(&report);
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
         println!("\n报告已写入 {}", path.display());
+    }
+
+    /// 微信窗口态取证：托盘隐藏 / 最小化 / 桌面三种状态下，树里到底还有没有东西。
+    ///
+    /// 用途：真机反馈「打开微信能读到，关掉主窗口就变未就绪」。这里把所有
+    /// `QWindowIcon` 窗口（不筛可见性）都列出来，各自报 plain / census / cells 三个计数，
+    /// 就能分清是「窗口没了」「ElementFromHandle 失败」还是「树真的是空的」。
+    #[test]
+    #[ignore = "需要普通终端（Medium 完整性）：沙箱里 UIA 跨进程树遍历被阻断"]
+    fn dump_wechat_state() {
+        let me = std::process::id();
+        let windows: Vec<WindowInfo> = uia::enum_windows()
+            .into_iter()
+            .filter(|w| w.pid != me && w.class_name.contains("QWindowIcon"))
+            .collect();
+
+        let report = uia::on_uia_thread(move |automation| {
+            let truth = uia::true_condition(automation)?;
+            let cells = uia::class_condition(automation, WECHAT_CELL_CLASS)?;
+            let mut out = Vec::new();
+            for win in windows.iter() {
+                let plain = uia::plain_descendant_count(automation, win);
+                let census = uia::query(automation, win, &truth, 8);
+                let hits = uia::query(automation, win, &cells, 3);
+                out.push(json!({
+                    "hwnd": win.hwnd,
+                    "pid": win.pid,
+                    "className": win.class_name,
+                    "title": win.title,
+                    "visible": win.visible,
+                    "minimized": win.minimized,
+                    "enabled": win.enabled,
+                    "owned": win.owned,
+                    "toolWindow": win.tool_window,
+                    "hung": win.hung,
+                    "size": [win.width(), win.height()],
+                    "plain": match plain {
+                        Ok((total, elapsed_ms)) => json!({ "total": total, "elapsedMs": elapsed_ms }),
+                        Err(err) => json!({ "error": err }),
+                    },
+                    "census": match census {
+                        Ok(q) => json!({ "total": q.total }),
+                        Err(err) => json!({ "error": err }),
+                    },
+                    "cells": match hits {
+                        Ok(q) => json!({ "total": q.total }),
+                        Err(err) => json!({ "error": err }),
+                    },
+                }));
+            }
+            Ok(out)
+        })
+        .expect("查询失败");
+
+        let report = json!({
+            "takenAt": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            "tag": std::env::var("CHAT_STATE_TAG").unwrap_or_default(),
+            "windows": report,
+        });
+        // 三种窗口态各跑一次时用 `CHAT_STATE_TAG=tray|min|open` 区分落盘文件，互不覆盖。
+        let tag = std::env::var("CHAT_STATE_TAG").unwrap_or_default();
+        let suffix = if tag.is_empty() {
+            String::new()
+        } else {
+            format!("-{tag}")
+        };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Temp")
+            .join(format!("wechat-state{suffix}.json"));
+        std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap()).expect("写文件失败");
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        println!("\n已写入 {}", path.display());
     }
 
     /// 阳性对照：不可能存在的类名必须是 0。这条在沙箱里也成立，

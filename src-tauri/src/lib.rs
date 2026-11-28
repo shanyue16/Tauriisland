@@ -224,6 +224,16 @@ fn set_chat_watch(kind: String, enabled: bool) {
     chat::set_enabled(&kind, enabled);
 }
 
+/// 「保持微信会话列表可读」开关（B 方案）。
+///
+/// 关着时微信收进托盘就只剩「会话名 + N 条新消息」；打开后岛会在检测到窗口被收起时
+/// 把它激活一次并挪到屏幕外驻留（可见状态，树保持完好），正文继续可读。
+/// 代价是每次收起会抢一次前台焦点，所以默认关。
+#[tauri::command]
+fn set_chat_keep_readable(enabled: bool) {
+    chat::set_keep_readable(enabled);
+}
+
 /// 当前各来源的读取状态（`ok` / `needs_priming` + 行数）。
 ///
 /// 设置页首屏要显示「运行中，读到 N 个会话」或「未就绪：请打开一次微信」，
@@ -300,6 +310,7 @@ pub fn run() {
             set_http_bridge,
             bridge_status,
             set_chat_watch,
+            set_chat_keep_readable,
             chat_status,
             chat::chat_probe,
             open_settings_window,

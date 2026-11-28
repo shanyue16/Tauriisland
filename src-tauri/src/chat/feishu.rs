@@ -26,7 +26,7 @@
 #![allow(dead_code)]
 
 use serde::Serialize;
-use windows::Win32::UI::Accessibility::IUIAutomation;
+use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationCacheRequest};
 
 use super::uia::{self, Row, WindowInfo};
 
@@ -294,6 +294,86 @@ pub fn read_rows(automation: &IUIAutomation, win: &WindowInfo) -> Result<Vec<Fei
     let truth = uia::true_condition(automation)?;
     let result = uia::query(automation, win, &truth, NODE_LIMIT)?;
     Ok(parse_rows(&result.rows))
+}
+
+/// 一轮读取的结果。`from_held` 表示这一轮是从扣住的元素刷新出来的，
+/// 也就是「窗口已经不在树里了，但内容还在读」。
+#[derive(Clone, Debug, Default)]
+pub struct ReadOutcome {
+    pub rows: Vec<FeishuRow>,
+    pub from_held: bool,
+}
+
+/// 长生命周期的飞书读手：和微信一样，窗口被收起来之后靠**上一轮扣住的元素引用**
+/// 继续 `BuildUpdatedCache`，而不是重新从窗口句柄枚举（那时树已经空了）。
+///
+/// 飞书目前没有「关到托盘」的实测样本，这里先按同一套机制做，抓不到就退回空集。
+#[derive(Default)]
+pub struct Reader {
+    held: Vec<uia::HeldRow>,
+    from_held: bool,
+    /// 全程复用的活引用缓存请求（同微信：`BuildUpdatedCache` 要求元素保留活引用）。
+    cache: Option<uia::CacheHandle>,
+}
+
+impl Reader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn cache_request(
+        &mut self,
+        automation: &IUIAutomation,
+    ) -> Result<IUIAutomationCacheRequest, String> {
+        if self.cache.is_none() {
+            self.cache = Some(uia::CacheHandle::new_live(automation)?);
+        }
+        Ok(self
+            .cache
+            .as_ref()
+            .map(|cache| cache.clone_request())
+            .expect("刚填过"))
+    }
+
+    pub fn held_len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn is_from_held(&self) -> bool {
+        self.from_held
+    }
+
+    /// 读一轮：能枚举就枚举（并更新扣住的元素），枚举不到就刷新扣住的元素。
+    pub fn read(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome, String> {
+        let truth = uia::true_condition(automation)?;
+        let cache = self.cache_request(automation)?;
+
+        // 窗口还在、树还在：正常读，并把这一批元素扣下来。
+        let live =
+            find_window().map(|win| uia::query_live(automation, &win, &truth, NODE_LIMIT, &cache));
+        if let Some(Ok(live)) = live {
+            if live.total > 0 {
+                self.held = live.held;
+                self.from_held = false;
+                return Ok(ReadOutcome {
+                    rows: parse_rows(&live.rows),
+                    from_held: false,
+                });
+            }
+        }
+
+        // 窗口没了（或树已拆）：拿上一轮扣住的元素刷新缓存。
+        if self.held.is_empty() {
+            self.from_held = false;
+            return Ok(ReadOutcome::default());
+        }
+        let refreshed = uia::refresh_held(&mut self.held, &cache);
+        self.from_held = !refreshed.is_empty();
+        Ok(ReadOutcome {
+            from_held: self.from_held,
+            rows: parse_rows(&refreshed),
+        })
+    }
 }
 
 /// 读一次会话列表（自带 UIA 线程）。

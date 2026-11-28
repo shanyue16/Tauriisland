@@ -17,11 +17,13 @@
 
 use serde::Serialize;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Accessibility::IUIAutomation;
+use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationCacheRequest};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
-    GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, WS_EX_DLGMODALFRAME,
+    GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
+    SW_SHOW, WS_EX_DLGMODALFRAME,
 };
 
 use super::uia::{self, WindowInfo};
@@ -54,6 +56,8 @@ pub struct ChatRow {
     pub pinned: bool,
     /// UIA 的 AutomationId 原文，Phase 4 用它做通知去重。
     pub automation_id: String,
+    /// Name 原文（保留换行），只在诊断里用。
+    pub raw_name: String,
 }
 
 // ── 解析 ────────────────────────────────────────────────────
@@ -62,6 +66,7 @@ pub struct ChatRow {
 pub fn parse_row(raw: &str, automation_id: &str) -> ChatRow {
     let mut row = ChatRow {
         automation_id: automation_id.trim().to_string(),
+        raw_name: raw.to_string(),
         ..ChatRow::default()
     };
 
@@ -327,6 +332,128 @@ pub fn snapshot() -> Result<Vec<ChatRow>, String> {
     uia::on_uia_thread(move |automation| read_rows(automation, &win))
 }
 
+// ── 长生命周期读者（扣住元素引用，窗口藏起来也能续读）────────
+
+/// 一次读取的结果。
+#[derive(Clone, Debug, Default)]
+pub struct ReadOutcome {
+    pub rows: Vec<ChatRow>,
+    /// 这次是从**保留的元素引用**读出来的（说明窗口此刻读不到：关到托盘、或微信在重启）。
+    pub from_held: bool,
+}
+
+/// 自己保管元素引用的读者。
+///
+/// 为什么需要它：微信把主窗口藏进托盘时，会在**自己的隐藏路径里同步销毁可访问性树**，
+/// 之后 `ElementFromHandle` + `FindAll` 一律返回 0 条（实测：检测到隐藏的同一刻 plain 就是 0）。
+/// 但只要在窗口还开着的时候把这些 `IUIAutomationElement` 扣住，它们就还能用
+/// `BuildUpdatedCache` 刷新缓存属性 —— 这是 Atrium 能在托盘里读到消息的唯一原因
+/// （`wechat_source.cpp:391-406`「window hidden, reading the N chats held from it」）。
+///
+/// 所以 `held` 只能在**实时读到行**时替换，读不到时一律保留旧的。
+#[derive(Default)]
+pub struct Reader {
+    held: Vec<uia::HeldRow>,
+    from_held: bool,
+    /// 全程复用的缓存请求（Atrium 也只建一次：`FindAllBuildCache` 与
+    /// `BuildUpdatedCache` 用同一个对象；每次新建会拿到 E_FAIL）。
+    cache: Option<uia::CacheHandle>,
+}
+
+impl Reader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 拿到（必要时创建）那个全程复用的缓存请求。
+    fn cache_request(
+        &mut self,
+        automation: &IUIAutomation,
+    ) -> Result<IUIAutomationCacheRequest, String> {
+        if self.cache.is_none() {
+            self.cache = Some(uia::CacheHandle::new_live(automation)?);
+        }
+        Ok(self
+            .cache
+            .as_ref()
+            .map(|cache| cache.clone_request())
+            .expect("刚填过"))
+    }
+
+    /// 跳过实时枚举，直接用扣住的元素刷新一遍。
+    ///
+    /// 探针用它做自检：**树还活着的时候**刷新必须能读到行，否则问题在刷新路径本身，
+    /// 与「窗口藏起来」无关。
+    pub fn refresh_now(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome, String> {
+        if self.held.is_empty() {
+            return Ok(ReadOutcome::default());
+        }
+        let cache = self.cache_request(automation)?;
+        let refreshed = uia::refresh_held(&mut self.held, &cache);
+        self.from_held = true;
+        Ok(ReadOutcome {
+            from_held: true,
+            rows: refreshed
+                .iter()
+                .map(|row| parse_row(&row.raw_name, &row.automation_id))
+                .collect(),
+        })
+    }
+
+    /// 当前扣住的元素个数（0 表示还没成功攒到基线）。
+    pub fn held_len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// 上一次读是不是走的「续读」路径。
+    pub fn is_from_held(&self) -> bool {
+        self.from_held
+    }
+
+    /// 读一遍：先试实时窗口；读不到就刷新保留的元素引用。
+    pub fn read(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome, String> {
+        let cache = self.cache_request(automation)?;
+        if let Some(win) = find_window() {
+            let condition = uia::class_condition(automation, CELL_CLASS)?;
+            match uia::query_live(automation, &win, &condition, ROW_LIMIT, &cache) {
+                Ok(live) if live.total > 0 => {
+                    let rows = live
+                        .rows
+                        .iter()
+                        .map(|row| parse_row(&row.raw_name, &row.automation_id))
+                        .collect();
+                    self.held = live.held;
+                    self.from_held = false;
+                    return Ok(ReadOutcome {
+                        rows,
+                        from_held: false,
+                    });
+                }
+                // 窗口在、但树已经没了（正被微信拆掉）：落到续读分支
+                Ok(_) => {}
+                // 窗口正好在关闭途中：也落到续读分支，别让一次竞态丢掉这一轮
+                Err(_) => {}
+            }
+        }
+
+        if self.held.is_empty() {
+            self.from_held = false;
+            return Ok(ReadOutcome::default());
+        }
+        let cache = self.cache_request(automation)?;
+        let refreshed = uia::refresh_held(&mut self.held, &cache);
+        let rows = refreshed
+            .iter()
+            .map(|row| parse_row(&row.raw_name, &row.automation_id))
+            .collect();
+        self.from_held = true;
+        Ok(ReadOutcome {
+            rows,
+            from_held: true,
+        })
+    }
+}
+
 // ── 忙碌状态（前台 / 对话框）────────────────────────────────
 
 /// 微信现在是不是「用户就在看」，以及有没有模态框挡着。
@@ -338,6 +465,72 @@ pub fn snapshot() -> Result<Vec<ChatRow>, String> {
 /// - `None`：都不满足，正常判新。
 ///
 /// 前三种都要**只同步基线、不发提醒** —— 用户正盯着微信时，岛再弹一张卡是噪音。
+/// 被挪到屏幕外驻留的微信窗口，以及它原来的位置（用户回来时要还原）。
+#[derive(Clone, Copy, Debug)]
+pub struct Parked {
+    pub hwnd: HWND,
+    pub rect: windows::Win32::Foundation::RECT,
+}
+
+/// 把微信主窗口「激活一次 → 挪到屏幕外 → 保持可见」。
+///
+/// 微信的 UIA 树只在窗口**可见**时存在；它自己收进托盘会把树拆掉，而且事后
+/// 光 `SW_SHOWNOACTIVATE` 救不回来（实测只回来 1 个壳节点），必须先激活让它重建。
+/// 屏幕外（-4000,-4000）的窗口仍是可见状态，树保持完好，用户也看不见。
+///
+/// 代价：会抢一次前台焦点。只在用户显式打开「保持会话列表可读」时才调用。
+pub fn park_offscreen() -> Result<Parked, String> {
+    let win = find_window().ok_or_else(|| String::from("没找到微信主窗口"))?;
+    let hwnd = win.hwnd();
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut rect).map_err(|e| format!("GetWindowRect 失败: {e}"))?;
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let previous = GetForegroundWindow();
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        let park = SetWindowPos(
+            hwnd,
+            None,
+            -4000,
+            -4000,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        // 焦点还给用户，窗口留在屏幕外。
+        if !previous.is_invalid() {
+            let _ = SetForegroundWindow(previous);
+        }
+        park.map_err(|e| format!("把微信挪到屏幕外失败: {e}"))?;
+    }
+    Ok(Parked { hwnd, rect })
+}
+
+/// 用户自己把微信叫回前台时，把窗口挪回原来的位置。
+pub fn unpark(parked: &Parked) {
+    let width = parked.rect.right - parked.rect.left;
+    let height = parked.rect.bottom - parked.rect.top;
+    unsafe {
+        let _ = SetWindowPos(
+            parked.hwnd,
+            None,
+            parked.rect.left,
+            parked.rect.top,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// 这个窗口现在是不是前台窗口。
+pub fn is_foreground(hwnd: HWND) -> bool {
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusyState {
     None,
@@ -699,17 +892,17 @@ mod tests {
                 // 下一档：真正激活一次（等于用户点一下主窗口）
                 let previous = unsafe { GetForegroundWindow() };
                 println!("档 2: ShowWindow(SW_SHOW) + SetForegroundWindow");
-                unsafe { ShowWindow(hwnd, SW_SHOW) };
-                unsafe { SetForegroundWindow(hwnd) };
+                let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+                let _ = unsafe { SetForegroundWindow(hwnd) };
                 poll(&read_now, 10);
                 if !previous.is_invalid() {
-                    unsafe { SetForegroundWindow(previous) };
+                    let _ = unsafe { SetForegroundWindow(previous) };
                     println!("已把前台窗口还给 {:?}", previous.0);
                 }
             }
         }
 
-        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         std::thread::sleep(Duration::from_millis(900));
         let hidden = snapshot().unwrap_or_default();
         println!("隐藏后: rows={}", hidden.len());
@@ -723,6 +916,730 @@ mod tests {
             !hidden.is_empty(),
             "隐藏后一行都读不到：说明托盘态没有 UIA 树"
         );
+    }
+
+    /// 真机：托盘隐藏态能不能重建树、能不能停在屏幕外续读、隐藏后树多久消失。
+    ///
+    /// 背景（2026-11-28 实测）：`dump_wechat_state` 三态对照 ——
+    /// 隐藏 `vis=false` → plain=0、cells=0；最小化 `vis=true,min=true` → 157 / 10；
+    /// 可见 → 156 / 10。即**树跟着「可见」走**，而微信「关闭主窗口」是隐藏不是最小化。
+    ///
+    /// 本用例按顺序验四件事（尽量不抢焦点）：
+    /// 1. 隐藏态 `SW_SHOWNOACTIVATE`（显示但不激活）能否让树回来；
+    /// 2. 窗口移到屏幕外（仍 visible）能否继续读到 —— 若可以，生产代码就能「把窗口停在屏幕外」；
+    /// 3. `SW_HIDE` 之后树多久消失；
+    /// 4. 结束时还原窗口位置与可见/最小化形态。
+    #[test]
+    #[ignore = "会短暂移动/显隐用户的微信窗口：仅用于验证托盘态取数方案"]
+    fn probe_tray_rebuild() {
+        use std::time::Duration;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindow, SW_HIDE, SW_MINIMIZE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+            SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        fn read_now() -> serde_json::Value {
+            let Some(win) = find_window() else {
+                return serde_json::json!({ "error": "没找到微信窗口" });
+            };
+            let (visible, minimized, left, top) = (win.visible, win.minimized, win.left, win.top);
+            let probe = win.clone();
+            let (plain, rows) = uia::on_uia_thread(move |automation| {
+                let plain = uia::plain_descendant_count(automation, &probe)
+                    .map(|(total, _)| total)
+                    .unwrap_or(0);
+                let rows = read_rows(automation, &probe)
+                    .map(|rows| rows.len())
+                    .unwrap_or(0);
+                Ok((plain, rows))
+            })
+            .unwrap_or((0, 0));
+            serde_json::json!({
+                "plain": plain,
+                "rows": rows,
+                "visible": visible,
+                "minimized": minimized,
+                "left": left,
+                "top": top,
+            })
+        }
+
+        let Some(start) = find_window() else {
+            panic!("没找到微信窗口");
+        };
+        let (orig_x, orig_y, orig_visible, orig_minimized) =
+            (start.left, start.top, start.visible, start.minimized);
+        let hwnd = start.hwnd();
+        let mut log: Vec<serde_json::Value> = Vec::new();
+        log.push(serde_json::json!({ "step": "0-初始", "at": read_now() }));
+
+        // ① 隐藏态：只显示、不激活 —— 看树会不会自己回来
+        if !start.visible {
+            let shown = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            std::thread::sleep(Duration::from_millis(900));
+            log.push(serde_json::json!({
+                "step": "1-SW_SHOWNOACTIVATE+900ms",
+                "shown": format!("{shown:?}"),
+                "at": read_now(),
+            }));
+        }
+
+        // ② 移到屏幕外（保持 visible）
+        let moved = unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                -4000,
+                -4000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        };
+        std::thread::sleep(Duration::from_millis(900));
+        log.push(serde_json::json!({
+            "step": "2-移到屏幕外+900ms",
+            "call": format!("{moved:?}"),
+            "at": read_now(),
+        }));
+
+        // ③ 移回原位
+        let restored = unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND(std::ptr::null_mut()),
+                orig_x,
+                orig_y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        };
+        std::thread::sleep(Duration::from_millis(600));
+        log.push(serde_json::json!({
+            "step": "3-移回原位+600ms",
+            "call": format!("{restored:?}"),
+            "at": read_now(),
+        }));
+
+        // ④ SW_HIDE 之后按 0 / +300ms / +1s / +3s / +8s 观察衰减
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        log.push(serde_json::json!({ "step": "4-SW_HIDE+0ms", "at": read_now() }));
+        let targets = [300u64, 1000, 3000, 8000];
+        let mut elapsed = 0u64;
+        for target in targets {
+            std::thread::sleep(Duration::from_millis(target - elapsed));
+            elapsed = target;
+            log.push(serde_json::json!({
+                "step": format!("5-SW_HIDE+{target}ms"),
+                "at": read_now(),
+            }));
+        }
+
+        // ⑤ 还原成原始形态：原本可见（含最小化）就显示出来但不激活，原本隐藏就保持隐藏
+        if orig_visible {
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            std::thread::sleep(Duration::from_millis(500));
+            if orig_minimized {
+                let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+            }
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        log.push(serde_json::json!({
+            "step": "6-还原后",
+            "restore": { "x": orig_x, "y": orig_y, "visible": orig_visible, "minimized": orig_minimized },
+            "at": read_now(),
+        }));
+
+        let report = serde_json::json!({ "steps": log });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Temp")
+            .join("wechat-tray-rebuild.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap()).expect("写文件失败");
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        println!("\n已写入 {}", path.display());
+    }
+
+    /// 真机：树活着的时候，「屏幕外续读」与「隐藏后抢救」能不能成立。
+    ///
+    /// 前提：**先打开微信主窗口**（树活着，rows>0），否则直接 panic 提示。
+    ///
+    /// 上一轮 `probe_tray_rebuild` 的结论是「隐藏态只 SW_SHOWNOACTIVATE 不会重建树」
+    /// （plain 一直 1）。但那次起点是树早被收走很久的状态。本轮从**活树**出发，验三件事：
+    /// - F1：可见窗口移到屏幕外，树还在不在（→ 能否长期停在屏幕外续读）；
+    /// - F2：从活树 `SW_HIDE` 之后，树还能撑多久（0/200/500/1000/3000 ms）；
+    /// - F3：隐藏后 **150 ms 内**把它 SW_SHOWNOACTIVATE + 挪到屏幕外，树能不能被保住。
+    ///
+    /// F3 若成立，生产代码就能做到「用户点关闭 → 我们把它挪出屏幕继续读」，
+    /// 且用户的托盘图标、任务栏都不受影响（窗口不可见）。会短暂抢一次焦点来重建树，仅测试用。
+    #[test]
+    #[ignore = "会移动/显隐用户的微信窗口：仅用于验证托盘态取数方案（需先打开微信）"]
+    fn probe_tray_survival() {
+        use std::time::Duration;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, SetForegroundWindow, SetWindowPos, ShowWindow, SW_HIDE, SW_SHOW,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        fn read_now() -> serde_json::Value {
+            let Some(win) = find_window() else {
+                return serde_json::json!({ "error": "没找到微信窗口" });
+            };
+            let (visible, minimized, left, top) = (win.visible, win.minimized, win.left, win.top);
+            let probe = win.clone();
+            let (plain, rows) = uia::on_uia_thread(move |automation| {
+                let plain = uia::plain_descendant_count(automation, &probe)
+                    .map(|(total, _)| total)
+                    .unwrap_or(0);
+                let rows = read_rows(automation, &probe)
+                    .map(|rows| rows.len())
+                    .unwrap_or(0);
+                Ok((plain, rows))
+            })
+            .unwrap_or((0, 0));
+            serde_json::json!({
+                "plain": plain,
+                "rows": rows,
+                "visible": visible,
+                "minimized": minimized,
+                "left": left,
+                "top": top,
+            })
+        }
+
+        fn park(hwnd: HWND, x: i32, y: i32) {
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND(std::ptr::null_mut()),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+        }
+
+        let Some(start) = find_window() else {
+            panic!("没找到微信窗口");
+        };
+        let (orig_x, orig_y, orig_visible, orig_minimized) =
+            (start.left, start.top, start.visible, start.minimized);
+        let hwnd = start.hwnd();
+        let mut log: Vec<serde_json::Value> = Vec::new();
+
+        // 确保从「活树」出发：不可见就先显示；读不到就激活一次（仅测试，会短暂抢焦点）
+        if !start.visible {
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            std::thread::sleep(Duration::from_millis(800));
+        }
+        if read_now()["rows"].as_u64().unwrap_or(0) == 0 {
+            let previous = unsafe { GetForegroundWindow() };
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+            let _ = unsafe { SetForegroundWindow(hwnd) };
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = unsafe { SetForegroundWindow(previous) };
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        let baseline = read_now();
+        if baseline["rows"].as_u64().unwrap_or(0) == 0 {
+            panic!("微信树是空的：请先手动打开一次微信主窗口，再跑这个用例");
+        }
+        log.push(serde_json::json!({ "step": "0-活树基线", "at": baseline }));
+
+        // F1：可见 → 移到屏幕外
+        park(hwnd, -4000, -4000);
+        std::thread::sleep(Duration::from_millis(900));
+        log.push(serde_json::json!({ "step": "1-F1 屏幕外+900ms", "at": read_now() }));
+        std::thread::sleep(Duration::from_millis(2500));
+        log.push(serde_json::json!({ "step": "2-F1 屏幕外+3.4s", "at": read_now() }));
+
+        // 回到原位
+        park(hwnd, orig_x, orig_y);
+        std::thread::sleep(Duration::from_millis(700));
+        log.push(serde_json::json!({ "step": "3-回原位+700ms", "at": read_now() }));
+
+        // F2：SW_HIDE 之后树撑多久
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        log.push(serde_json::json!({ "step": "4-F2 隐藏+0ms", "at": read_now() }));
+        let targets = [200u64, 500, 1000, 3000];
+        let mut elapsed = 0u64;
+        for target in targets {
+            std::thread::sleep(Duration::from_millis(target - elapsed));
+            elapsed = target;
+            log.push(serde_json::json!({
+                "step": format!("5-F2 隐藏+{target}ms"),
+                "at": read_now(),
+            }));
+        }
+
+        // F3：把树叫回来（一次激活），再隐藏，并在 150 ms 内挪出屏幕
+        let previous = unsafe { GetForegroundWindow() };
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = unsafe { SetForegroundWindow(previous) };
+        std::thread::sleep(Duration::from_millis(500));
+        log.push(serde_json::json!({ "step": "6-F3 重新激活后", "at": read_now() }));
+
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        park(hwnd, -4000, -4000);
+        std::thread::sleep(Duration::from_millis(600));
+        log.push(serde_json::json!({ "step": "7-F3 隐藏→150ms→挪出屏幕+600ms", "at": read_now() }));
+        std::thread::sleep(Duration::from_millis(2000));
+        log.push(serde_json::json!({ "step": "8-F3 +2.6s", "at": read_now() }));
+
+        // 还原：位置 + 原始可见/最小化形态
+        park(hwnd, orig_x, orig_y);
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        if orig_visible {
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            if orig_minimized {
+                let _ = unsafe {
+                    ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE)
+                };
+            }
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        log.push(serde_json::json!({
+            "step": "9-还原后",
+            "restore": { "x": orig_x, "y": orig_y, "visible": orig_visible, "minimized": orig_minimized },
+            "at": read_now(),
+        }));
+
+        let report = serde_json::json!({ "steps": log });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Temp")
+            .join("wechat-tray-survival.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap()).expect("写文件失败");
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        println!("\n已写入 {}", path.display());
+    }
+
+    /// 真机：两段验证 —— ①`SW_HIDE` 之后树真正撑多久（到 24 s）；②用户**自己点 X 关到托盘**时，
+    /// 40 ms 看门狗抢先「不激活显示 + 挪出屏幕」能不能保住树。
+    ///
+    /// 上一轮 `probe_tray_survival` 已证：屏幕外驻留（F1）成立、`SW_HIDE` 后 3 s 树还在（F2）、
+    /// 隐藏后 150 ms 抢救也成立（F3）。但 `dump_wechat_state` 的 tray 实测是 0 行 ——
+    /// 差别在于那次是**微信自己**藏起来的。本用例就冲着这个差别去：让人真的点 X。
+    #[test]
+    #[ignore = "会移动/显隐用户的微信窗口，并需要用户在运行期间手动点一次微信的 X"]
+    fn probe_tray_rescue() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, SetForegroundWindow, SetWindowPos, ShowWindow, SW_HIDE, SW_SHOW,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        fn read_now() -> serde_json::Value {
+            let Some(win) = find_window() else {
+                return serde_json::json!({ "error": "没找到微信窗口" });
+            };
+            let (visible, minimized, left, top) = (win.visible, win.minimized, win.left, win.top);
+            let probe = win.clone();
+            let (plain, rows) = uia::on_uia_thread(move |automation| {
+                let plain = uia::plain_descendant_count(automation, &probe)
+                    .map(|(total, _)| total)
+                    .unwrap_or(0);
+                let rows = read_rows(automation, &probe)
+                    .map(|rows| rows.len())
+                    .unwrap_or(0);
+                Ok((plain, rows))
+            })
+            .unwrap_or((0, 0));
+            serde_json::json!({
+                "plain": plain,
+                "rows": rows,
+                "visible": visible,
+                "minimized": minimized,
+                "left": left,
+                "top": top,
+            })
+        }
+
+        fn park(hwnd: HWND, x: i32, y: i32) {
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND(std::ptr::null_mut()),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+        }
+
+        fn activate(hwnd: HWND) {
+            let previous = unsafe { GetForegroundWindow() };
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+            let _ = unsafe { SetForegroundWindow(hwnd) };
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = unsafe { SetForegroundWindow(previous) };
+            std::thread::sleep(Duration::from_millis(500));
+        }
+
+        let Some(start) = find_window() else {
+            panic!("没找到微信窗口");
+        };
+        let (orig_x, orig_y, orig_visible, orig_minimized) =
+            (start.left, start.top, start.visible, start.minimized);
+        let hwnd = start.hwnd();
+        let mut log: Vec<serde_json::Value> = Vec::new();
+
+        if read_now()["rows"].as_u64().unwrap_or(0) == 0 {
+            activate(hwnd);
+        }
+        let baseline = read_now();
+        if baseline["rows"].as_u64().unwrap_or(0) == 0 {
+            panic!("微信树是空的：请先手动打开一次微信主窗口，再跑这个用例");
+        }
+        log.push(serde_json::json!({ "step": "0-活树基线", "at": baseline }));
+
+        // ① 树从「我们主动隐藏」起撑多久（到 24 s）
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        let started = Instant::now();
+        for target in [0u64, 1000, 3000, 6000, 12000, 24000] {
+            let wait = target.saturating_sub(started.elapsed().as_millis() as u64);
+            std::thread::sleep(Duration::from_millis(wait));
+            log.push(serde_json::json!({
+                "step": format!("A-隐藏+{target}ms"),
+                "at": read_now(),
+            }));
+        }
+
+        // ② 让用户真的点 X，40 ms 看门狗抢在微信拆树之前把窗口挪出屏幕
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+        activate(hwnd);
+        log.push(serde_json::json!({ "step": "B-重新激活后", "at": read_now() }));
+        println!("\n================ 请在接下来 30 秒内点微信窗口右上角的 X（关到托盘）================");
+        println!("本次运行会一直盯着它；不需要你贴输出。\n");
+
+        let watch_deadline = Instant::now() + Duration::from_secs(30);
+        let mut was_visible = true;
+        let mut rescued = false;
+        let mut rescues = 0usize;
+        while Instant::now() < watch_deadline {
+            std::thread::sleep(Duration::from_millis(40));
+            let Some(win) = find_window() else {
+                continue;
+            };
+            if was_visible && !win.visible && !rescued {
+                let at = read_now();
+                let h = win.hwnd();
+                let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
+                park(h, -4000, -4000);
+                rescues += 1;
+                log.push(serde_json::json!({
+                    "step": format!("B-检测到隐藏 → {rescues} 次抢救（不激活显示 + 挪出屏幕）"),
+                    "at": at,
+                }));
+                std::thread::sleep(Duration::from_millis(300));
+                log.push(serde_json::json!({ "step": "B-抢救后+300ms", "at": read_now() }));
+                std::thread::sleep(Duration::from_millis(2000));
+                log.push(serde_json::json!({ "step": "B-抢救后+2.3s", "at": read_now() }));
+                was_visible = false;
+                rescued = true;
+            }
+            if was_visible {
+                was_visible = win.visible;
+            }
+        }
+        log.push(serde_json::json!({ "step": "B-看门狗结束", "rescues": rescues, "at": read_now() }));
+
+        // 还原：位置 + 原始可见/最小化形态
+        park(hwnd, orig_x, orig_y);
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        if orig_visible {
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            if orig_minimized {
+                let _ = unsafe {
+                    ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE)
+                };
+            }
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        log.push(serde_json::json!({
+            "step": "9-还原后",
+            "restore": { "x": orig_x, "y": orig_y, "visible": orig_visible, "minimized": orig_minimized },
+            "at": read_now(),
+        }));
+
+        let report = serde_json::json!({ "steps": log });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Temp")
+            .join("wechat-tray-rescue.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap()).expect("写文件失败");
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        println!("\n已写入 {}", path.display());
+    }
+
+    /// 真机：树被微信自己拆掉之后，还能不能「隐形重建」。
+    ///
+    /// `probe_tray_rescue` 已证：用户点 X 的同一瞬间树就已经是 0 行（微信在自己的隐藏路径里同步销毁），
+    /// 40 ms 看门狗**来不及**，而且事后 `SW_SHOWNOACTIVATE` 也只回来 1 个壳节点。
+    /// 但 `probe_tray_survival` 的第 6 步提示了另一条路：**激活**（`SW_SHOW` + `SetForegroundWindow`）
+    /// 能把树重建出来。本用例把这两件事拼起来：把窗口挪到屏幕外再**隐形激活**，
+    /// 看树会不会重建、重建后还焦点 / 再隐藏是否仍存活。
+    #[test]
+    #[ignore = "会移动/显隐用户的微信窗口，并需要用户在手动手点一次微信的 X；期间会短暂抢焦点"]
+    fn probe_tray_revive() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, SetForegroundWindow, SetWindowPos, ShowWindow, SW_HIDE, SW_SHOW,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        fn read_now() -> serde_json::Value {
+            let Some(win) = find_window() else {
+                return serde_json::json!({ "error": "没找到微信窗口" });
+            };
+            let (visible, minimized, left, top) = (win.visible, win.minimized, win.left, win.top);
+            let probe = win.clone();
+            let (plain, rows) = uia::on_uia_thread(move |automation| {
+                let plain = uia::plain_descendant_count(automation, &probe)
+                    .map(|(total, _)| total)
+                    .unwrap_or(0);
+                let rows = read_rows(automation, &probe)
+                    .map(|rows| rows.len())
+                    .unwrap_or(0);
+                Ok((plain, rows))
+            })
+            .unwrap_or((0, 0));
+            serde_json::json!({
+                "plain": plain,
+                "rows": rows,
+                "visible": visible,
+                "minimized": minimized,
+                "left": left,
+                "top": top,
+            })
+        }
+
+        fn park(hwnd: HWND, x: i32, y: i32) {
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND(std::ptr::null_mut()),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+        }
+
+        let Some(start) = find_window() else {
+            panic!("没找到微信窗口");
+        };
+        let (orig_x, orig_y) = (start.left, start.top);
+        let hwnd = start.hwnd();
+        let mut log: Vec<serde_json::Value> = Vec::new();
+
+        // 基线：确保树是活的（必要时激活一次）
+        if read_now()["rows"].as_u64().unwrap_or(0) == 0 {
+            let previous = unsafe { GetForegroundWindow() };
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+            let _ = unsafe { SetForegroundWindow(hwnd) };
+            std::thread::sleep(Duration::from_millis(1800));
+            let _ = unsafe { SetForegroundWindow(previous) };
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let baseline = read_now();
+        if baseline["rows"].as_u64().unwrap_or(0) == 0 {
+            panic!("微信树是空的：请先手动打开一次微信主窗口，再跑这个用例");
+        }
+        log.push(serde_json::json!({ "step": "0-活树基线", "at": baseline }));
+
+        println!("\n================ 请在接下来 45 秒内点微信窗口右上角的 X ================");
+        println!("点完 10 秒内请不要动键盘鼠标（我要测隐形重建）。\n");
+
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut was_visible = true;
+        let mut handled = false;
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(40));
+            let Some(win) = find_window() else { continue };
+            if !was_visible {
+                continue;
+            }
+            if win.visible {
+                continue;
+            }
+            // 用户点了 X：此刻树已被微信同步拆掉，直接进入隐形重建
+            let previous = unsafe { GetForegroundWindow() };
+            log.push(serde_json::json!({ "step": "B-检测到隐藏（此刻的树）", "at": read_now() }));
+            park(hwnd, -4000, -4000);
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            let _ = unsafe { SetForegroundWindow(hwnd) };
+            let began = Instant::now();
+            for target in [300u64, 800, 1500, 2500, 3500] {
+                let wait = target.saturating_sub(began.elapsed().as_millis() as u64);
+                std::thread::sleep(Duration::from_millis(wait));
+                log.push(serde_json::json!({
+                    "step": format!("B-屏幕外隐形激活+{target}ms"),
+                    "at": read_now(),
+                }));
+            }
+            // 还焦点（窗口仍在屏幕外）
+            let _ = unsafe { SetForegroundWindow(previous) };
+            for target in [500u64, 1500, 4000] {
+                std::thread::sleep(Duration::from_millis(target));
+                log.push(serde_json::json!({
+                    "step": format!("B-还焦点后+{target}ms"),
+                    "at": read_now(),
+                }));
+            }
+            // 再把它藏起来，看树还在不在
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            for target in [500u64, 2000, 5000] {
+                std::thread::sleep(Duration::from_millis(target));
+                log.push(serde_json::json!({
+                    "step": format!("B-再隐藏+{target}ms"),
+                    "at": read_now(),
+                }));
+            }
+            was_visible = false;
+            handled = true;
+            // `was_visible` 只在这一轮之前被读，赋值后就 break 了 —— 留着这个赋值只为
+            // 表达「状态已变」，用 `let _` 消掉 unused_assignments 的噪音。
+            let _ = was_visible;
+            break;
+        }
+
+        if !handled {
+            log.push(serde_json::json!({ "step": "B-没等到你点 X（超时）", "at": read_now() }));
+        }
+
+        // 收尾：位置还原，并让窗口回到「微信认为它开着」的可见态，避免留下半吊子状态
+        park(hwnd, orig_x, orig_y);
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        std::thread::sleep(Duration::from_millis(700));
+        log.push(serde_json::json!({ "step": "9-还原后（窗口留在屏幕上）", "at": read_now() }));
+
+        let report = serde_json::json!({ "steps": log });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Temp")
+            .join("wechat-tray-revive.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap()).expect("写文件失败");
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+        println!("\n已写入 {}", path.display());
+    }
+
+    /// 真机：验证「扣住元素引用」能不能在托盘态续读（Atrium 的托盘读法）。
+    ///
+    /// 步骤：①先读一遍并扣住 11 个会话行元素；②提示你点微信的 X；③检测到隐藏后
+    /// 0.3 s / 2.3 s 各刷新一次，看还能不能读到行、读到的是不是新数据。
+    #[test]
+    #[ignore = "需要先打开一次微信主窗口；运行期间需要你手动点一次微信的 X"]
+    fn probe_held_rows() {
+        use std::time::{Duration, Instant};
+
+        // 全部读取都在**同一个 UIA 客户端、同一个线程**上做 —— Atrium 也是这样。
+        // 上一版每次都新起客户端，元素引用跨客户端刷新会失败，测出来的结论不可信。
+        let report = uia::on_uia_thread(|automation| {
+            let mut reader = Reader::new();
+            let mut log: Vec<serde_json::Value> = Vec::new();
+
+            fn describe(outcome: &ReadOutcome) -> serde_json::Value {
+                serde_json::json!({
+                    "rows": outcome.rows.len(),
+                    "from_held": outcome.from_held,
+                    "titles": outcome.rows.iter().take(12).map(|r| format!("{}|{}|{}", r.title, r.unread, r.time)).collect::<Vec<_>>(),
+                    // 隐藏后 time 变空 → 要看清是解析退化了，还是微信给的 Name 本身变了。
+                    "detail": outcome.rows.iter().take(6).map(|r| serde_json::json!({
+                        "title": r.title,
+                        "time": r.time,
+                        "unread": r.unread,
+                        "preview": r.preview,
+                        "muted": r.muted,
+                        "raw": r.raw_name.replace('\n', "\\n"),
+                    })).collect::<Vec<_>>(),
+                })
+            }
+
+            let first = reader.read(automation)?;
+            if first.rows.is_empty() {
+                return Err(String::from(
+                    "微信树是空的：请先手动打开一次微信主窗口，停在会话列表，再跑这个用例",
+                ));
+            }
+            let held = reader.held_len();
+            log.push(serde_json::json!({ "step": "0-实时读取（已扣住元素）", "held": held, "at": describe(&first) }));
+
+            // 自检：树还活着的时候刷新一次。这一步失败就说明是刷新调用本身的问题，
+            // 与「窗口藏起来」无关，先修它再谈托盘。
+            let live_refresh = reader.refresh_now(automation);
+            log.push(serde_json::json!({
+                "step": "0.5-树活着时刷新扣住的元素",
+                "held_now": reader.held_len(),
+                "at": live_refresh.as_ref().map(describe).unwrap_or_else(|e| serde_json::json!({ "error": e })),
+            }));
+            println!("\n已扣住 {held} 个会话行元素（同一客户端内）。");
+            println!("================ 请在接下来 60 秒内点微信窗口右上角的 X（关到托盘）================");
+            println!("检测到你关窗后我会再刷新三次，落盘到 Temp\\wechat-held.json。\n");
+
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut was_visible = true;
+            let mut handled = false;
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(40));
+                let Some(win) = find_window() else { continue };
+                if was_visible && !win.visible {
+                    for (label, wait_ms) in [
+                        ("1-刚隐藏（0ms）", 0u64),
+                        ("2-隐藏+300ms", 300),
+                        ("3-隐藏+2.3s", 2000),
+                    ] {
+                        if wait_ms > 0 {
+                            std::thread::sleep(Duration::from_millis(wait_ms));
+                        }
+                        let outcome = reader.read(automation);
+                        log.push(serde_json::json!({
+                            "step": label,
+                            "held_now": reader.held_len(),
+                            "at": outcome.as_ref().map(describe).unwrap_or_else(|e| serde_json::json!({ "error": e })),
+                        }));
+                    }
+                    handled = true;
+                    let _ = was_visible;
+                    break;
+                }
+                was_visible = win.visible;
+            }
+            if !handled {
+                log.push(serde_json::json!({ "step": "9-没等到你点 X（超时）" }));
+            }
+            Ok(serde_json::json!({ "steps": log }))
+        });
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("Temp")
+            .join("wechat-held.json");
+        let payload = match &report {
+            Ok(value) => value.clone(),
+            Err(err) => serde_json::json!({ "error": err }),
+        };
+        std::fs::write(&path, serde_json::to_string_pretty(&payload).unwrap()).expect("写文件失败");
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        println!("\n已写入 {}", path.display());
+        if let Err(err) = report {
+            panic!("{err}");
+        }
     }
 
     /// 真机：读一遍会话列表，落盘 + 打印每行的原始分行结构。
