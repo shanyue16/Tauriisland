@@ -370,7 +370,6 @@ function normalizeSettings(raw: unknown): Settings {
     // 聊天应用（UIA）
     notifyFeishu: bool(r.notifyFeishu, d.notifyFeishu),
     notifyWeChat: bool(r.notifyWeChat, d.notifyWeChat),
-    autoPrimeWeChat: bool(r.autoPrimeWeChat, d.autoPrimeWeChat),
   };
 }
 

@@ -8,6 +8,7 @@ import { useI18n } from "../../i18n";
 import { fetchNotifications } from "../../services/notifications";
 import { sendNotification } from "../../services/notify";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   ALARM_SOUNDS,
   NOTIFICATION_SOUNDS,
@@ -683,16 +684,69 @@ export default function NotificationSettings() {
  * 两个应用都不走 Windows 通知中心，所以要各自单独开一路 UIA 读取：
  * - 飞书：读主窗口会话列表（`a11y_feed_card_item`），未读数上升才提醒；
  * - 微信：读主窗口会话列表（`mmui::ChatSessionCell`），微信在前台或弹着对话框时
- *   只同步不提醒。它的 UIA 树要「被激活过一次」才构建 —— 这就是下面那个
- *   「读不到时自动激活」开关存在的原因。
+ *   只同步不提醒。
  *
- * 开关只决定 Rust 侧线程干不干活（`set_chat_watch` / `set_chat_autoprime`），
- * 设置本身仍走 updateSettings，所以设置窗口的草稿语义（改了即时生效、保存才落盘）
- * 在这里同样成立。
+ * 微信的 UIA 树要「被打开过一次」才构建，而我们去替用户开窗会留下关不掉的面板
+ * （实测教训），所以这里**不动窗口**：读不到就在设置页说明「请打开一次微信」，
+ * 同时由 Rust 侧发一条一次性提示。状态行拿的是 `chat_status` + `chat://status`，
+ * 因为事件只在变化时来，页面重新打开那次已经过去了。
+ *
+ * 开关只决定 Rust 侧线程干不干活（`set_chat_watch`）；设置本身仍走 updateSettings，
+ * 所以设置窗口的草稿语义（改了即时生效、保存才落盘）在这里同样成立。
  */
+type ChatSourceStatus = {
+  kind: string;
+  /** `"ok"` / `"needs_priming"` */
+  state: string;
+  rows: number | null;
+};
+
 function ChatSourcesCard() {
   const { settings, updateSettings } = useSettings();
   const { t } = useI18n();
+  const [statuses, setStatuses] = useState<Record<string, ChatSourceStatus>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const absorb = (list: ChatSourceStatus[]) => {
+      if (cancelled) return;
+      const next: Record<string, ChatSourceStatus> = {};
+      for (const s of list) next[s.kind] = s;
+      setStatuses(next);
+    };
+    // 先问一次当前状态，再订阅变化 —— 否则打开设置页时状态行永远是空的。
+    void invoke<ChatSourceStatus[]>("chat_status").then(absorb).catch(() => {});
+    const pending = listen<ChatSourceStatus>("chat://status", (event) => {
+      if (cancelled) return;
+      const s = event.payload;
+      setStatuses((prev) => ({ ...prev, [s.kind]: s }));
+    });
+    return () => {
+      cancelled = true;
+      void pending.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  const statusLine = (kind: string, enabled: boolean) => {
+    if (!enabled) return null;
+    const s = statuses[kind];
+    if (!s) return null;
+    if (s.state === "needs_priming") {
+      return (
+        <div className="text-[11px] pl-[52px] -mt-2" style={{ color: "var(--warning, #D97706)" }}>
+          {t("settings.notification.chatStatusNeedsPrime")}
+        </div>
+      );
+    }
+    if (s.state === "ok" && typeof s.rows === "number") {
+      return (
+        <div className="text-[11px] pl-[52px] -mt-2" style={{ color: "var(--text-secondary)" }}>
+          {t("settings.notification.chatStatusOk", { count: s.rows })}
+        </div>
+      );
+    }
+    return null;
+  };
 
   return (
     <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
@@ -703,18 +757,14 @@ function ChatSourcesCard() {
         value={settings.notifyFeishu}
         onChange={(v) => updateSettings({ notifyFeishu: v })}
       />
+      {statusLine("feishu", settings.notifyFeishu)}
       <ToggleRow
         label={t("settings.notification.chatWeChat")}
         hint={t("settings.notification.chatWeChatHint")}
         value={settings.notifyWeChat}
         onChange={(v) => updateSettings({ notifyWeChat: v })}
       />
-      <ToggleRow
-        label={t("settings.notification.chatAutoPrime")}
-        hint={t("settings.notification.chatAutoPrimeHint")}
-        value={settings.autoPrimeWeChat}
-        onChange={(v) => updateSettings({ autoPrimeWeChat: v })}
-      />
+      {statusLine("wechat", settings.notifyWeChat)}
     </div>
   );
 }

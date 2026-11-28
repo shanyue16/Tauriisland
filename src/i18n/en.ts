@@ -260,10 +260,10 @@ export const en: Dict = {
     "Reads the Feishu conversation list once a second and notifies only when the unread count rises. Stays quiet while you are looking at Feishu.",
   "settings.notification.chatWeChat": "WeChat messages",
   "settings.notification.chatWeChatHint":
-    "Reads the WeChat conversation list once a second and notifies only when the unread count rises. While WeChat is in front or showing a dialog it only syncs.",
-  "settings.notification.chatAutoPrime": "Activate WeChat once when it cannot be read",
-  "settings.notification.chatAutoPrimeHint":
-    "WeChat only builds its accessibility tree after the window has been opened once. With this on, that happens automatically (about 3 seconds, briefly taking focus, then restoring). With it off you get a prompt to open WeChat yourself.",
+    "Reads the WeChat conversation list once a second and notifies only when the unread count rises. While WeChat is in front or showing a dialog it only syncs. WeChat only builds its tree after the window has been opened once, so you may be asked to open it.",
+  "settings.notification.chatStatusOk": "Running, {count} conversations",
+  "settings.notification.chatStatusNeedsPrime":
+    "Not ready: open the WeChat window once (hiding it afterwards is fine)",
 
   // ── Settings: About ──
   "settings.about.title": "About",

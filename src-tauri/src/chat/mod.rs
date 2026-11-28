@@ -5,7 +5,10 @@
 //! - **Phase 2（已完成）**：`wechat.rs` —— `mmui::ChatSessionCell` 行 + 未读数上升才提醒；
 //! - **Phase 3（已完成）**：`feishu.rs` —— `a11y_feed_card_item` 分段解析；
 //! - **Phase 4（已完成）**：本文件下半部分 —— 1 s 轮询线程、`push_external` 发卡、
-//!   `set_chat_watch` / `set_chat_autoprime` 开关、微信忙碌状态抑制与 A 方案自动激活。
+//!   `set_chat_watch` 开关、`chat_status` 状态查询、微信忙碌状态抑制。
+//!
+//! 微信的 UIA 树只有窗口被打开过一次才存在（§9 实测）。读不到时**不动用户的窗口**：
+//! 只发一条「需要打开一次微信」的提示卡，并在设置页把那一路显示成未就绪。
 //!
 //! `chat_probe` 是保留在 app 里的探针：以后现场排查不用再单开一个 crate，
 //! 直接 `invoke("chat_probe")` 就能拿到窗口清单与各查询的计数、耗时、前几行文本。
@@ -219,9 +222,11 @@ fn probe_one(automation: &windows::Win32::UI::Accessibility::IUIAutomation, win:
 // `UIA_LOCK` 保证不并发撞 E_FAIL）。线程每 1 s 醒一次，自己看开关，
 // 所以开关变化不需要重启线程 —— 前端改一下 `set_chat_watch` 就生效。
 
+use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::http_bridge;
@@ -238,17 +243,15 @@ const NOTICE_TTL_SECS: i64 = 1800;
 /// 轮询间隔。用户定的 1 s —— UIA 一次遍历 11–35 ms，代价可忽略。
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-/// 自动激活最多等多久。实测从激活到读到 11 行约 3.5 s，留一倍余量。
-const PRIME_TIMEOUT: Duration = Duration::from_secs(8);
+/// 读不到微信时那张「请打开一次」提示卡留多久。它是提示而不是消息，别占着岛太久。
+const HINT_TTL_SECS: i64 = 600;
 
-/// 三个开关。默认值与前端 `DEFAULT_SETTINGS` 一致（两个来源都开、不自动激活），
+/// 两个开关。默认值与前端 `DEFAULT_SETTINGS` 一致（两个来源都开），
 /// 前端设置加载完会再下发一次纠正。
 #[derive(Clone, Copy, Debug)]
 pub struct Switches {
     pub wechat: bool,
     pub feishu: bool,
-    /// A 方案：读不到微信时自动激活它一次（会短暂抢焦点）。
-    pub auto_prime: bool,
 }
 
 impl Default for Switches {
@@ -256,7 +259,6 @@ impl Default for Switches {
         Self {
             wechat: true,
             feishu: true,
-            auto_prime: false,
         }
     }
 }
@@ -286,13 +288,6 @@ pub fn set_enabled(kind: &str, enabled: bool) {
     }
 }
 
-pub fn set_auto_prime(enabled: bool) {
-    SWITCHES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .auto_prime = enabled;
-}
-
 /// 起两条常驻线程（`setup` 里调用一次）。
 pub fn spawn_all(app: AppHandle) {
     spawn_named("chat-wechat", {
@@ -312,11 +307,13 @@ fn spawn_named(name: &str, job: impl FnOnce() + Send + 'static) {
 }
 
 /// 微信：读会话列表 → 差分 → 发卡。用户在看微信（或弹着对话框）时只同步基线。
+///
+/// 微信的 UIA 树要「被打开过一次」才存在（交接文档 §9），而它登录时会自动开主窗口，
+/// 所以这个前提通常已满足。真读不到时**不去动它的窗口**（老版本自动激活会留下一个
+/// 关不掉的微信窗口），只发一条提示卡让用户自己打开一次。
 fn watch_wechat(app: &AppHandle) {
     let mut delta = wechat::Watcher::new();
-    // A 方案的「本进程已试过一次」标记：自动激活只做一次，失败也不反复抢焦点。
-    let mut prime_attempted = false;
-    // 边沿触发：只在「读不到 → 读不到」的第一次发一次状态事件，避免每秒刷一条。
+    // 边沿触发：只在「读不到」的第一次发一次状态事件与提示卡，避免每秒刷一遍。
     let mut reported_needs_prime = false;
 
     loop {
@@ -346,35 +343,16 @@ fn watch_wechat(app: &AppHandle) {
                 }
             }
             other => {
-                // 树是空的：微信本次开机还没被激活过（交接文档 §9 实测）。
-                if !prime_attempted && switches().auto_prime {
-                    prime_attempted = true;
-                    match wechat::prime(PRIME_TIMEOUT) {
-                        Ok(outcome) => {
-                            reported_needs_prime = false;
-                            println!(
-                                "[chat] 自动激活微信成功：{} 行，{} ms，{}",
-                                outcome.rows,
-                                outcome.elapsed_ms,
-                                match outcome.restored {
-                                    wechat::Restored::Untouched => "窗口本来就开着，未动",
-                                    wechat::Restored::Hidden => "已藏回托盘",
-                                    wechat::Restored::Minimized => "已恢复成最小化",
-                                }
-                            );
-                        }
-                        Err(err) => {
-                            eprintln!("[chat] 自动激活微信失败: {err}");
-                            reported_needs_prime = true;
-                            emit_status(app, "wechat", "needs_priming", None);
-                        }
-                    }
-                    continue;
-                }
-
+                // 树是空的：这次开机微信还没被打开过（或正被重建）。
                 if !reported_needs_prime {
                     reported_needs_prime = true;
                     emit_status(app, "wechat", "needs_priming", None);
+                    http_bridge::push_external(
+                        app,
+                        WECHAT_ID_BASE,
+                        wechat_needs_window_notice(),
+                        HINT_TTL_SECS,
+                    );
                 }
                 if let Err(err) = other {
                     // 窗口没了或 COM 抖动：下一轮再试，不刷屏。
@@ -416,10 +394,44 @@ fn watch_feishu(app: &AppHandle) {
     }
 }
 
+/// 一个来源最近一次读到的状态。设置页首屏要靠它 —— 事件只在**变化**时来，
+/// 页面刷新/重新打开时那一次事件早就过去了。
+#[derive(Clone, Debug, Serialize)]
+pub struct SourceStatus {
+    pub kind: String,
+    /// `"ok"` / `"needs_priming"`。
+    pub state: String,
+    /// 最近一次读到的会话行数（`needs_priming` 时没有）。
+    pub rows: Option<usize>,
+}
+
+static STATUSES: LazyLock<Mutex<HashMap<String, SourceStatus>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 各来源最近一次状态，按 `feishu`、`wechat` 的固定顺序返回（前端直接渲染）。
+pub fn statuses() -> Vec<SourceStatus> {
+    let map = STATUSES.lock().unwrap_or_else(|e| e.into_inner());
+    ["feishu", "wechat"]
+        .iter()
+        .filter_map(|kind| map.get(*kind).cloned())
+        .collect()
+}
+
 fn emit_status(app: &AppHandle, kind: &str, state: &str, rows: Option<usize>) {
+    STATUSES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            kind.to_string(),
+            SourceStatus {
+                kind: kind.to_string(),
+                state: state.to_string(),
+                rows,
+            },
+        );
     let _ = app.emit(
         "chat://status",
-        serde_json::json!({ "kind": kind, "state": state, "rows": rows }),
+        json!({ "kind": kind, "state": state, "rows": rows }),
     );
 }
 
@@ -449,6 +461,25 @@ fn wechat_notice(row: &wechat::ChatRow) -> NotificationItem {
         kind: "chat".into(),
         source: "wechat".into(),
         external_id: Some(row.key.clone()),
+        icon: None,
+    }
+}
+
+/// 「读不到微信，请手动打开一次」的提示卡。
+///
+/// 它不是消息，是提示：微信的 UIA 树要窗口被打开过一次才存在（交接文档 §9），
+/// 而我们去动它的窗口会留下关不掉的微信界面，所以只把这件事告诉用户。
+fn wechat_needs_window_notice() -> NotificationItem {
+    NotificationItem {
+        id: 0,
+        app_id: "uia:wechat:needs-window".into(),
+        app_name: "微信".into(),
+        title: "需要打开一次微信".into(),
+        body: "微信的会话列表要先被打开过一次才能读取。打开一次微信即可，之后收起也没关系。".into(),
+        created_at: unix_now(),
+        kind: "chat".into(),
+        source: "wechat".into(),
+        external_id: Some("needs-window".into()),
         icon: None,
     }
 }
@@ -525,6 +556,18 @@ mod notice_tests {
     }
 
     #[test]
+    fn needs_window_notice_tells_the_user_what_to_do() {
+        let item = wechat_needs_window_notice();
+        assert_eq!(item.source, "wechat");
+        assert_eq!(item.app_name, "微信");
+        assert_eq!(item.title, "需要打开一次微信");
+        // 提示必须说清「打开一次就行，之后收起也没关系」，否则用户会一直挂着窗口。
+        assert!(item.body.contains("打开一次"));
+        assert!(item.body.contains("收起"));
+        assert_eq!(item.external_id.as_deref(), Some("needs-window"));
+    }
+
+    #[test]
     fn feishu_notice_prefixes_tag() {
         let row = feishu::FeishuRow {
             key: "用户994557#1".into(),
@@ -558,19 +601,15 @@ mod notice_tests {
 
     #[test]
     fn switches_round_trip() {
-        // 默认值要与前端 DEFAULT_SETTINGS 一致：两个来源都开、不自动激活。
+        // 默认值要与前端 DEFAULT_SETTINGS 一致：两个来源都开。
         let initial = Switches::default();
-        assert!(initial.wechat && initial.feishu && !initial.auto_prime);
+        assert!(initial.wechat && initial.feishu);
 
         set_enabled("wechat", false);
         assert!(!enabled("wechat"));
         assert!(enabled("feishu"));
         set_enabled("wechat", true);
         assert!(enabled("wechat"));
-
-        set_auto_prime(true);
-        assert!(switches().auto_prime);
-        set_auto_prime(false);
     }
 }
 

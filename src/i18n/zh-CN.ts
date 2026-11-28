@@ -267,11 +267,10 @@ export const zhCN: Dict = {
     "每秒读一次飞书会话列表，未读数增加才提醒；你正在看飞书时不打扰。",
   "settings.notification.chatWeChat": "微信消息",
   "settings.notification.chatWeChatHint":
-    "每秒读一次微信会话列表，未读数增加才提醒；微信在前台或弹着对话框时只同步不打扰。",
-  "settings.notification.chatAutoPrime":
-    "读不到微信时自动激活一次",
-  "settings.notification.chatAutoPrimeHint":
-    "微信的界面树要「被打开过一次」才存在。打开此项后，读不到内容时会自动把微信激活约 3 秒（会短暂抢一次焦点，之后窗口还原）；关掉则只提示你手动打开一次微信。",
+    "每秒读一次微信会话列表，未读数增加才提醒；微信在前台或弹着对话框时只同步不打扰。微信的界面树要「被打开过一次」才存在，读不到时会提示你打开一次。",
+  "settings.notification.chatStatusOk": "运行中，读到 {count} 个会话",
+  "settings.notification.chatStatusNeedsPrime":
+    "未就绪：请打开一次微信窗口（之后收起也没关系）",
 
   // ── 设置：关于 ──
   "settings.about.title": "关于",

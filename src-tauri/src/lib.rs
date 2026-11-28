@@ -224,14 +224,14 @@ fn set_chat_watch(kind: String, enabled: bool) {
     chat::set_enabled(&kind, enabled);
 }
 
-/// 微信「读不到时自动激活一次」的开关（A 方案，默认关）。
+/// 当前各来源的读取状态（`ok` / `needs_priming` + 行数）。
 ///
-/// 打开后只有一种情况会动手：本次进程里微信的 UIA 树是空的、且还没试过。
-/// 激活一次（约 3.5 s，会短暂抢焦点）之后微信会常驻发布树，实测随后
-/// `SW_HIDE` 也仍然可读。详见 `chat::wechat::prime`。
+/// 设置页首屏要显示「运行中，读到 N 个会话」或「未就绪：请打开一次微信」，
+/// 但 `chat://status` 事件只在状态变化时来，页面重新打开时那次事件早过去了 ——
+/// 所以给一个一次性查询。
 #[tauri::command]
-fn set_chat_autoprime(enabled: bool) {
-    chat::set_auto_prime(enabled);
+fn chat_status() -> Vec<chat::SourceStatus> {
+    chat::statuses()
 }
 
 // ── 全屏隐藏 ────────────────────────────────────────────────
@@ -300,7 +300,7 @@ pub fn run() {
             set_http_bridge,
             bridge_status,
             set_chat_watch,
-            set_chat_autoprime,
+            chat_status,
             chat::chat_probe,
             open_settings_window,
         ])

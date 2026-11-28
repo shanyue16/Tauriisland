@@ -102,7 +102,7 @@ function useSettingsPreviewSync() {
  * 只有前端把设置下发过去它才知道该不该干活。这里在岛挂载时按磁盘里的设置推一次，
  * 之后任何设置变化（包括设置窗口的实时预览）都会重新推。
  *
- * 用 `飞书:微信:自动激活` 做键去重，避免无关设置项变化时反复 invoke。
+ * 用 `飞书:微信` 做键去重，避免无关设置项变化时反复 invoke。
  */
 function useChatWatchSync() {
   useEffect(() => {
@@ -111,8 +111,8 @@ function useChatWatchSync() {
 
     const apply = () => {
       if (cancelled) return;
-      const { notifyFeishu, notifyWeChat, autoPrimeWeChat } = useSettings.getState().settings;
-      const key = `${notifyFeishu}:${notifyWeChat}:${autoPrimeWeChat}`;
+      const { notifyFeishu, notifyWeChat } = useSettings.getState().settings;
+      const key = `${notifyFeishu}:${notifyWeChat}`;
       if (key === applied) return;
       applied = key;
 
@@ -124,9 +124,6 @@ function useChatWatchSync() {
           console.error(`set_chat_watch(${kind}) failed:`, e);
         });
       }
-      void invoke("set_chat_autoprime", { enabled: autoPrimeWeChat }).catch((e) => {
-        console.error("set_chat_autoprime failed:", e);
-      });
     };
 
     void settingsReady.then(apply);

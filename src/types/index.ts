@@ -259,20 +259,11 @@ export interface Settings {
    * 开启后 Rust 侧每秒读一遍微信会话列表（UIA，`mmui::ChatSessionCell`），
    * 未读数上升才发提醒；微信在前台或弹着对话框时只同步、不提醒。
    *
-   * 注意：微信的 UIA 树是「被激活过一次」之后才构建的。本次开机没打开过微信时
-   * 读不到任何内容 —— 那种情况见 {@link autoPrimeWeChat}。
+   * 注意：微信的 UIA 树是「被打开过一次」之后才构建的。本次开机没打开过微信时
+   * 读不到任何内容 —— 那种情况我们会发一条「需要打开一次微信」的提示，
+   * 设置页也会把这一路显示成未就绪。打开一次即可，之后收进托盘也仍然可读。
    */
   notifyWeChat: boolean;
-  /**
-   * 微信读不到时自动激活一次（A 方案，默认关）。
-   *
-   * 打开后，本次进程里若微信会话列表为空，会 `SW_SHOW` + `SetForegroundWindow`
-   * 把微信激活一次（约 3.5 s，会短暂抢一次焦点），起树后把前台还给原来的窗口、
-   * 原本在托盘的再藏回托盘。此后微信常驻发布树，收进托盘也仍然可读。
-   *
-   * 关掉时（B 方案，默认）只发一条「请打开一次微信」的状态提示，不碰窗口。
-   */
-  autoPrimeWeChat: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -361,10 +352,9 @@ export const DEFAULT_SETTINGS: Settings = {
   // HTTP 回环桥：默认关闭，端口 32110
   httpBridgeEnabled: false,
   httpBridgePort: 32110,
-  // 聊天应用（UIA 读会话列表）：两个来源默认都开，自动激活默认关（不抢焦点）
+  // 聊天应用（UIA 读会话列表）：两个来源默认都开；读不到时只提示，不动微信窗口
   notifyFeishu: true,
   notifyWeChat: true,
-  autoPrimeWeChat: false,
 };
 
 export const ANIMATION_DURATION: Record<AnimationSpeed, number> = {
