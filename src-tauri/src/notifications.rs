@@ -253,6 +253,12 @@ fn builtin_app_name(primary_id: &str) -> Option<&'static str> {
 /// 快照文件名的去重计数（同进程内多次读取不互相覆盖）
 static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// 快照目录前缀：`%TEMP%\tauriisland-wpn-<pid>-<seq>\`
+const SNAPSHOT_PREFIX: &str = "tauriisland-wpn-";
+
+/// 超过这个年龄的快照目录视为遗留垃圾（每个约 1 MB，清起来不留情）
+const SNAPSHOT_TTL_SECS: u64 = 600;
+
 /// wpndatabase.db 所在目录
 fn wpn_dir() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
@@ -271,7 +277,8 @@ fn wpn_dir() -> Option<PathBuf> {
 fn snapshot_db(src_dir: &Path) -> Result<PathBuf, String> {
     let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
     let dst_dir = std::env::temp_dir().join(format!(
-        "tauriisland-wpn-{}-{}",
+        "{}{}-{}",
+        SNAPSHOT_PREFIX,
         std::process::id(),
         seq
     ));
@@ -338,14 +345,19 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
 
     let db_path = snapshot_db(&dir)?;
 
-    let conn = rusqlite::Connection::open(&db_path)
-        .map_err(|e| format!("打开通知数据库失败: {}", e))?;
+    // 查询、解析全放在这个块里：`conn` / `stmt` 必须在清理副本**之前**析构。
+    // Windows 上打开着的文件删不掉，之前就在这里静默失败，结果 %TEMP% 里堆了
+    // 几百个 1 MB 的副本（实测 607 个 / 607 MB）。
+    let mut items = Vec::new();
+    {
+        let conn = rusqlite::Connection::open(&db_path)
+            .map_err(|e| format!("打开通知数据库失败: {}", e))?;
 
-    // 只取 toast：`tile` 是磁贴更新（Widgets 天气等），不是通知，
-    // 实测每条 11KB XML，不过滤会把列表灌满（plan §2.3）。
-    let mut stmt = conn
-        .prepare(
-            "SELECT n.Id,
+        // 只取 toast：`tile` 是磁贴更新（Widgets 天气等），不是通知，
+        // 实测每条 11KB XML，不过滤会把列表灌满（plan §2.3）。
+        let mut stmt = conn
+            .prepare(
+                "SELECT n.Id,
                     COALESCE(h.PrimaryId, '') AS app_id,
                     COALESCE(n.Payload, '')   AS payload,
                     COALESCE(n.ArrivalTime, 0) AS arrival,
@@ -359,53 +371,96 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
              WHERE n.Type = 'toast'
              ORDER BY n.ArrivalTime DESC
              LIMIT ?1",
-        )
-        .map_err(|e| format!("准备查询失败: {}", e))?;
+            )
+            .map_err(|e| format!("准备查询失败: {}", e))?;
 
-    let rows = stmt
-        .query_map([limit as i64], |row| {
-            let id: i64 = row.get(0)?;
-            let app_id: String = row.get(1)?;
-            let payload_blob: Vec<u8> = row.get(2)?;
-            let arrival: i64 = row.get(3)?;
-            let icon_uri: String = row.get(4)?;
-            Ok((id, app_id, payload_blob, arrival, icon_uri))
-        })
-        .map_err(|e| format!("查询失败: {}", e))?;
+        let rows = stmt
+            .query_map([limit as i64], |row| {
+                let id: i64 = row.get(0)?;
+                let app_id: String = row.get(1)?;
+                let payload_blob: Vec<u8> = row.get(2)?;
+                let arrival: i64 = row.get(3)?;
+                let icon_uri: String = row.get(4)?;
+                Ok((id, app_id, payload_blob, arrival, icon_uri))
+            })
+            .map_err(|e| format!("查询失败: {}", e))?;
 
-    let mut items = Vec::new();
-    for row in rows {
-        let (id, app_id, payload_blob, arrival, icon_uri) =
-            row.map_err(|e| format!("读取行失败: {}", e))?;
+        for row in rows {
+            let (id, app_id, payload_blob, arrival, icon_uri) =
+                row.map_err(|e| format!("读取行失败: {}", e))?;
 
-        // payload 是明文 XML（实测）。非 UTF-8 时用 lossy，解析容错优先于报错。
-        let payload = String::from_utf8_lossy(&payload_blob).to_string();
-        let (title, body) = parse_toast(&payload);
-        let app_name = friendly_name(&app_id, &payload);
-        // 图标：DB 里的 IconUri 优先，取不到再查 AUMID 注册表项；都没有就留空
-        // （前端不带图标位，版式自然回退成没有图标的样子）。
-        let icon = crate::icons::for_toast(&app_id, &icon_uri);
+            // payload 是明文 XML（实测）。非 UTF-8 时用 lossy，解析容错优先于报错。
+            let payload = String::from_utf8_lossy(&payload_blob).to_string();
+            let (title, body) = parse_toast(&payload);
+            let app_name = friendly_name(&app_id, &payload);
+            // 图标：DB 里的 IconUri 优先，取不到再查 AUMID 注册表项；都没有就留空
+            // （前端不带图标位，版式自然回退成没有图标的样子）。
+            let icon = crate::icons::for_toast(&app_id, &icon_uri);
 
-        items.push(NotificationItem {
-            id,
-            app_id,
-            app_name,
-            title,
-            body,
-            created_at: filetime_to_unix(arrival),
-            kind: "toast".to_string(),
-            source: "toast".to_string(),
-            external_id: None,
-            icon,
-        });
+            items.push(NotificationItem {
+                id,
+                app_id,
+                app_name,
+                title,
+                body,
+                created_at: filetime_to_unix(arrival),
+                kind: "toast".to_string(),
+                source: "toast".to_string(),
+                external_id: None,
+                icon,
+            });
+        }
     }
 
-    // 读完即清理副本，避免 %TEMP% 堆积
-    if let Some(parent) = db_path.parent() {
-        let _ = std::fs::remove_dir_all(parent);
-    }
+    // 读完即清理副本；顺带清掉历史遗留（老版本删不掉留下的）
+    remove_snapshot(&db_path);
+    sweep_stale_snapshots();
 
     Ok(items)
+}
+
+/// 删掉本次的副本目录。连接已关闭，通常一次成功；偶发占用再重试两次。
+fn remove_snapshot(db_path: &Path) {
+    let Some(parent) = db_path.parent() else {
+        return;
+    };
+    for attempt in 0..3 {
+        match std::fs::remove_dir_all(parent) {
+            Ok(()) => return,
+            Err(_) if attempt < 2 => std::thread::sleep(std::time::Duration::from_millis(80)),
+            Err(e) => eprintln!("[notify] 清理副本失败 {}: {}", parent.display(), e),
+        }
+    }
+}
+
+/// 清掉 `%TEMP%` 里超过 10 分钟的副本目录（每个约 1 MB）。
+/// 只在完整读取时顺手做一次，代价是一次 `read_dir` + 若干次删除。
+fn sweep_stale_snapshots() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(SNAPSHOT_PREFIX) {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .map(|mtime| {
+                now.duration_since(mtime)
+                    .map(|age| age.as_secs() > SNAPSHOT_TTL_SECS)
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 // ── 测试 ───────────────────────────────────────────────────

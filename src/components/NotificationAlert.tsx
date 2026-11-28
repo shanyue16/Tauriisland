@@ -45,9 +45,10 @@ export default function NotificationAlert({ item, ref }: NotificationAlertProps)
             height: 32,
             borderRadius: 8,
             objectFit: "cover",
-            // 顶部对齐：与「应用名」那一行齐平。用户实测居中对齐时图标整体偏下
-            // （上边距 34px、下边距 25px），一行的短通知里尤其明显。
+            // 顶部对齐后再往下压一点：纯居中对齐时图标偏低（上边距 34px、下边距 25px），
+            // 纯顶部对齐又偏高（贴着上沿），4px 是两次实测之间的折中。
             alignSelf: "flex-start",
+            marginTop: 4,
           }}
         />
       )}
