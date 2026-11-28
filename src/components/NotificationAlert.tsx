@@ -36,21 +36,25 @@ export default function NotificationAlert({ item, ref }: NotificationAlertProps)
     >
       {/* 可选应用图标（HTTP 桥推送时带 data URL）：画在 accent 竖线**左侧** */}
       {item.icon && (
-        <img
-          src={item.icon}
-          alt=""
-          className="shrink-0"
-          style={{
-            width: 32,
-            height: 32,
-            borderRadius: 8,
-            objectFit: "cover",
-            // 顶部对齐后再往下压一点：纯居中对齐时图标偏低（上边距 34px、下边距 25px），
-            // 纯顶部对齐又偏高（贴着上沿），4px 是两次实测之间的折中。
-            alignSelf: "flex-start",
-            marginTop: 4,
-          }}
-        />
+        // 外面这层撑满内容区高度，用 flex 居中 —— 图标是相对**卡片上下边缘**居中的，
+        // 不跟着「应用名」那一行基线走（早先 alignSelf:start/center 都试过，
+        // 短通知里会明显偏上或偏下）。
+        <div
+          className="shrink-0 flex items-center"
+          style={{ alignSelf: "stretch" }}
+        >
+          <img
+            src={item.icon}
+            alt=""
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 8,
+              objectFit: "cover",
+              display: "block",
+            }}
+          />
+        </div>
       )}
 
       {/* 左侧 accent 竖线：唯一的结构性标记，标示"这是一条新通知" */}

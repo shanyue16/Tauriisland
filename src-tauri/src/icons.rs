@@ -18,14 +18,32 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY_CURRENT_USER, REG_ROUTINE_FLAGS, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
 };
+use windows::Win32::UI::Shell::{
+    SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SHGFI_PIDL,
+};
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 
 /// data URL 上限：通知卡片最多显示 128px，超过这个量级的一律不送（IPC 与内存都不划算）
 const MAX_ICON_BYTES: usize = 48 * 1024;
 
 /// 给一条 toast 找图标。`db_icon_uri` 来自 `HandlerAssets`，可为空。
+///
+/// 三级回退：DB 的 IconUri → AUMID 注册表的 IconUri → 壳命名空间里的应用图标。
+/// 前两条给的是文件/URI，第三条是兜底：任何在开始菜单里注册过 AUMID 的应用
+/// （含 MSIX 打包的，如新版 Outlook）都能通过 `shell:AppsFolder\<aumid>` 取到 HICON。
 pub fn for_toast(aumid: &str, db_icon_uri: &str) -> Option<String> {
     let db = db_icon_uri.trim();
     if !db.is_empty() {
@@ -34,8 +52,13 @@ pub fn for_toast(aumid: &str, db_icon_uri: &str) -> Option<String> {
         }
     }
 
-    let from_registry = registry_icon_uri(aumid)?;
-    resolve_and_load(&from_registry, aumid)
+    if let Some(from_registry) = registry_icon_uri(aumid) {
+        if let Some(url) = resolve_and_load(&from_registry, aumid) {
+            return Some(url);
+        }
+    }
+
+    icon_from_apps_folder(aumid)
 }
 
 fn resolve_and_load(uri: &str, aumid: &str) -> Option<String> {
@@ -269,6 +292,212 @@ fn data_url(bytes: &[u8]) -> String {
     )
 }
 
+// ── 兜底：从壳命名空间取应用图标 ───────────────────────────────
+//
+// 很多应用（尤其 MSIX 打包的，比如新版 Outlook）既不在 `HandlerAssets` 里登记
+// IconUri、也没有 `HKCU\...\AppUserModelId\<aumid>\IconUri`。但它们一定在开始菜单
+// 里注册过 AUMID，于是 `shell:AppsFolder\<aumid>` 能解析出一个 shell 项，取它的
+// HICON 即可 —— 这条路对 Win32 与 MSIX 都成立，不需要知道 exe 路径。
+
+/// 32×32 的 HICON → data URL。用 24 位以上 BMP 内嵌（浏览器认 `data:image/bmp`），
+/// 避免为了编码 PNG 去接 WIC。
+fn icon_from_apps_folder(aumid: &str) -> Option<String> {
+    let aumid = aumid.trim();
+    if aumid.is_empty() {
+        return None;
+    }
+
+    // 壳命名空间（SHParseDisplayName / SHGetFileInfo）要求线程初始化过 COM。
+    // 调用方可能在 tokio 的 blocking 线程上，未必初始化过 —— 自己兜住。
+    let _com = ComGuard::new();
+
+    let target = format!("shell:AppsFolder\\{}", aumid);
+    let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+    unsafe {
+        // 解析不出来（应用没注册、AUMID 拼错）就返回 None，不猜。
+        SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None).ok()?;
+    }
+    if pidl.is_null() {
+        return None;
+    }
+
+    let mut info = SHFILEINFOW::default();
+    let flags = SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON;
+    let ok = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(pidl as *const u16),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    unsafe { CoTaskMemFree(Some(pidl as *const core::ffi::c_void)) };
+
+    if ok == 0 || info.hIcon.is_invalid() {
+        return None;
+    }
+
+    let url = hicon_to_bmp_data_url(info.hIcon);
+    unsafe { let _ = DestroyIcon(info.hIcon); };
+    url
+}
+
+/// 只在本次调用真的初始化成功时才配对 `CoUninitialize`。
+///
+/// `CoInitializeEx` 返回 `S_OK` 表示这次初始化生效；`S_FALSE` 表示本线程早就初始化过
+/// （不用也不能再 uninit）；`RPC_E_CHANGED_MODE` 表示已被别的 apartment 占用 —— 两种
+/// 情况都照常往下走，只是不负责收尾。
+struct ComGuard {
+    initialized: bool,
+}
+
+impl ComGuard {
+    fn new() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self {
+            initialized: hr.0 == 0,
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// HICON → 32bpp BMP 的 data URL。图标带 alpha；若整张 alpha 全 0（老式 1bpp 图标
+/// 转出来的假 alpha），按全不透明处理，否则在深色卡片上会变成一团黑。
+fn hicon_to_bmp_data_url(icon: HICON) -> Option<String> {
+    if icon.is_invalid() {
+        return None;
+    }
+
+    let mut info = ICONINFO::default();
+    unsafe { GetIconInfo(icon, &mut info).ok()? };
+    let color = info.hbmColor;
+    if color.is_invalid() {
+        if !info.hbmMask.is_invalid() {
+            unsafe { let _ = DeleteObject(HGDIOBJ(info.hbmMask.0)); };
+        }
+        return None;
+    }
+
+    let mut bmp = BITMAP::default();
+    let got = unsafe {
+        GetObjectW(
+            HGDIOBJ(color.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bmp as *mut _ as *mut core::ffi::c_void),
+        )
+    };
+    if got == 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(color.0));
+            let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+        }
+        return None;
+    }
+
+    let width = bmp.bmWidth as u32;
+    let height = bmp.bmHeight as u32;
+    // 超过 128×128 的一律不要：前端只画 32px，送大图既浪费 IPC 又要缩放。
+    if width > 128 || height > 128 {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(color.0));
+            let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+        }
+        return None;
+    }
+
+    let mut header = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width as i32,
+        biHeight: height as i32, // 正数 = 自下而上，正好是 BMP 的存储顺序
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    };
+    let mut bmi = BITMAPINFO {
+        bmiHeader: header,
+        ..Default::default()
+    };
+
+    let stride = width as usize * 4;
+    let mut pixels = vec![0u8; stride * height as usize];
+
+    let dc = unsafe { CreateCompatibleDC(None) };
+    let copied = if dc.is_invalid() {
+        0
+    } else {
+        let n = unsafe {
+            GetDIBits(
+                dc,
+                color,
+                0,
+                height,
+                Some(pixels.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe { let _ = DeleteDC(dc); };
+        n
+    };
+
+    unsafe {
+        let _ = DeleteObject(HGDIOBJ(color.0));
+        let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+    }
+    header = bmi.bmiHeader;
+    let _ = header;
+
+    if copied == 0 {
+        return None;
+    }
+
+    let opaque = pixels
+        .chunks_exact(4)
+        .all(|px| px[3] == 0);
+    if opaque {
+        for px in pixels.chunks_exact_mut(4) {
+            px[3] = 0xFF;
+        }
+    }
+
+    Some(data_url(&encode_bmp(width, height, &pixels)))
+}
+
+/// BMP 文件字节：14 字节文件头 + 40 字节信息头 + BGRA 像素（自下而上）。
+fn encode_bmp(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
+    let pixel_bytes = (width as usize * 4) * height as usize;
+    let mut out = Vec::with_capacity(54 + pixel_bytes);
+
+    let file_size = (54 + pixel_bytes) as u32;
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(height as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]); // 分辨率 + 调色板
+
+    out.extend_from_slice(bgra);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,7 +611,25 @@ mod tests {
         };
         let db_uri = std::env::var("ICON_PROBE_URI").unwrap_or_default();
         match for_toast(&aumid, &db_uri) {
-            Some(url) => println!("{} -> 解析出 {} 字符的 data URL", aumid, url.len()),
+            Some(url) => {
+                println!("{} -> 解析出 {} 字符的 data URL", aumid, url.len());
+                // 落盘一份原始图标，方便肉眼确认是不是真的应用图标
+                if let Some((_, payload)) = url.split_once(',') {
+                    use base64::Engine as _;
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload) {
+                        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .parent()
+                            .map(|p| p.join("Temp").join("icons-probe"));
+                        if let Some(dir) = dir {
+                            let _ = std::fs::create_dir_all(&dir);
+                            let safe = aumid.replace([':', '/', '\\', '!'], "_");
+                            let path = dir.join(format!("{}.bmp", safe));
+                            let _ = std::fs::write(&path, &bytes);
+                            println!("  已写出 {:?} ({} 字节)", path, bytes.len());
+                        }
+                    }
+                }
+            }
             None => println!("{} -> 无图标", aumid),
         }
         let uri = registry_icon_uri(&aumid);
@@ -401,5 +648,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 手动排查壳命名空间取图标：打印每一步的 HRESULT / 返回值。
+    /// `$env:ICON_PROBE_AUMID="..."; cargo test --lib icons -- --ignored --nocapture`
+    #[test]
+    #[ignore = "手动排查用：从 ICON_PROBE_AUMID 读 AUMID，打印壳取图标的每一步"]
+    fn probe_shell_icon() {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::{
+            SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
+        };
+
+        let Ok(aumid) = std::env::var("ICON_PROBE_AUMID") else {
+            println!("未设置 ICON_PROBE_AUMID，跳过");
+            return;
+        };
+
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        println!("CoInitializeEx = {:?}", hr);
+
+        let target = format!("shell:AppsFolder\\{}", aumid);
+        let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let r = unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None) };
+        println!("SHParseDisplayName({}) = {:?}, pidl null={}", target, r, pidl.is_null());
+
+        if r.is_ok() && !pidl.is_null() {
+            let mut info = SHFILEINFOW::default();
+            let n = unsafe {
+                SHGetFileInfoW(
+                    PCWSTR(pidl as *const u16),
+                    windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+                    Some(&mut info),
+                    std::mem::size_of::<SHFILEINFOW>() as u32,
+                    SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
+                )
+            };
+            println!("SHGetFileInfoW = {} hIcon invalid={}", n, info.hIcon.is_invalid());
+            if !info.hIcon.is_invalid() {
+                println!("icon -> {:?}", hicon_to_bmp_data_url(info.hIcon).map(|u| u.len()));
+                unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(info.hIcon); };
+            }
+            unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const core::ffi::c_void)) };
+        }
+
+        unsafe { CoUninitialize() };
     }
 }
