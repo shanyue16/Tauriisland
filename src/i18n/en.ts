@@ -21,6 +21,7 @@ export const en: Dict = {
   "settings.tabs.notification": "Notifications",
   "settings.tabs.advanced": "Advanced",
   "settings.tabs.monitor": "Monitor",
+  "settings.tabs.developer": "Developer",
   "settings.tabs.about": "About",
 
   // ── Settings: Shortcuts ──
@@ -166,6 +167,11 @@ export const en: Dict = {
   "settings.quick.hint": "More in the settings window",
   "settings.quick.more": "More settings…",
   "settings.window.hint": "Changes preview live on the island; press Save to write them to disk",
+  "settings.window.title": "Settings",
+  "settings.window.minimize": "Minimize",
+  "settings.window.maximize": "Maximize",
+  "settings.window.restore": "Restore",
+  "settings.window.close": "Close",
   "settings.window.save": "Save",
   "settings.window.saved": "Saved",
   "settings.window.unsavedTitle": "Unsaved changes",
@@ -262,10 +268,31 @@ export const en: Dict = {
   "settings.notification.chatWeChatHint":
     "Reads the WeChat conversation list once a second and notifies only when the unread count rises. While WeChat is in front or showing a dialog it only syncs. WeChat only builds its tree after the window has been opened once, so you may be asked to open it. Keep at least 9 conversations visible (the default window height shows exactly 9): only new chats on that first page count, so scrolling back through old ones will not raise false alarms.",
   "settings.notification.chatStatusOk": "Running, {count} conversations",
+  "settings.notification.chatStatusBuilding": "Reading the conversation list…",
   "settings.notification.chatStatusNeedsPrime":
     "Not ready: open the WeChat window once (hiding it afterwards is fine)",
 
   // ── Settings: About ──
+  "settings.developer.title": "Developer",
+  "settings.developer.desc":
+    "Application startup log. Failures such as \"double-click does nothing\" or \"only starts as administrator\" can be diagnosed here. The log is written to a local file by default; turn it off to keep it in memory only (still visible on this page).",
+  "settings.developer.path": "Log location",
+  "settings.developer.loading": "Loading…",
+  "settings.developer.integrity": "Process integrity",
+  "settings.developer.persist": "Write log to local file",
+  "settings.developer.refresh": "Refresh",
+  "settings.developer.copy": "Copy",
+  "settings.developer.export": "Export",
+  "settings.developer.reveal": "Open folder",
+  "settings.developer.clear": "Clear",
+  "settings.developer.empty": "No log entries yet.",
+  "settings.developer.copied": "Copied to clipboard",
+  "settings.developer.copyFailed": "Copy failed",
+  "settings.developer.exported": "Exported to {path}",
+  "settings.developer.exportHint":
+    "Export never opens a save dialog: it tries Downloads\\tauriisland-log-<timestamp>.txt → %LOCALAPPDATA%\\Tauriisland\\logs → %TEMP%\\Tauriisland-logs in order, and shows the actual path below once it succeeds.",
+  "settings.developer.cleared": "Cleared",
+  "settings.developer.exportedAt": "Last export",
   "settings.about.title": "About",
   "settings.about.subtitle": "Windows Dynamic Island",
   "settings.about.version": "Version {version}",
@@ -348,6 +375,7 @@ export const en: Dict = {
   "pages.medium.music": "Music",
   "pages.expanded.music": "Music",
   "pages.expanded.calendar": "Calendar",
+  "pages.expanded.schedule": "Schedule",
   "pages.expanded.notification": "Notifications",
 
   // ── Notification page / alert layer ──

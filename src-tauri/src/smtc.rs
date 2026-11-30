@@ -9,7 +9,7 @@
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use windows::Foundation::{AsyncStatus, IAsyncAction, IAsyncOperation};
@@ -63,6 +63,13 @@ pub struct MusicInfo {
     pub cover_url: Option<String>,
     pub cover_status: Option<String>,
     pub playing: bool,
+    /// SMTC 原始播放状态（`playing` / `paused` / `stopped` / `closed` / …）。
+    ///
+    /// 为什么要单独给字符串：`playing: bool` 把「暂停」「停止」「未知」压成同一个
+    /// false，前端没法用；而酷狗这类不上报时间线的播放器，前端过去只能拿
+    /// 「有会话就当在播」兜底 —— 结果暂停后进度条还在走。有了原始状态，
+    /// 无时间线的播放器也能分辨「真的在放」和「暂停了」。
+    pub status: Option<String>,
     /// 秒
     pub position: f64,
     /// 秒
@@ -88,7 +95,15 @@ struct LastMusic {
     position: f64,
     duration: f64,
     cover_url: Option<String>,
+    app_name: Option<String>,
+    /// 上一次**真的读到会话**的时刻。会话被播放器摘掉后，靠它算宽限还剩多久。
+    seen: Option<Instant>,
 }
+
+/// 会话消失后还留多久的「暂停画面」。暂停时有的播放器会直接把 SMTC 会话摘掉，
+/// 岛这边就只剩一个 active:false，音乐模块整个消失 —— 看起来像「暂停后不显示」。
+/// 30 s 足够覆盖「暂停、切个窗口、再回来继续」，又不会让一首老歌赖着不走。
+const MUSIC_GRACE: Duration = Duration::from_secs(30);
 
 static LAST_MUSIC: OnceLock<Mutex<Option<LastMusic>>> = OnceLock::new();
 fn last_music_lock() -> &'static Mutex<Option<LastMusic>> {
@@ -129,6 +144,20 @@ fn playback_status_to_bool(status: GlobalSystemMediaTransportControlsSessionPlay
         status,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
     )
+}
+
+/// 原始播放状态的字符串形式，给前端判定「暂停」用（见 `MusicInfo::status`）。
+fn playback_status_label(status: GlobalSystemMediaTransportControlsSessionPlaybackStatus) -> &'static str {
+    use GlobalSystemMediaTransportControlsSessionPlaybackStatus as S;
+    match status {
+        S::Closed => "closed",
+        S::Opened => "opened",
+        S::Changing => "changing",
+        S::Stopped => "stopped",
+        S::Playing => "playing",
+        S::Paused => "paused",
+        _ => "unknown",
+    }
 }
 
 /// 在当前线程执行 CoInitializeEx(STA)：SMTC 的 WinRT 完成回调经消息泵送达。
@@ -509,7 +538,9 @@ fn select_session(
     let all = enumerate_sessions(manager, diag);
 
     if let Some(cur) = current.as_ref() {
-        let props = read_media_props(cur, 800);
+        // 350 ms：这个等待直接叠在每拍的延迟上（前端 500 ms 一拉）。
+        // 原来 800 ms 意味着一次不回应就吃掉近两拍，切歌/暂停看起来「慢半秒以上」。
+        let props = read_media_props(cur, 350);
         let (t, a, img) = summarize_props(&props);
         diag.push(format!(
             "current={}|t={}|a={}|img={}",
@@ -538,14 +569,15 @@ fn select_session(
         }
     }
 
-    // 2) 都不在播放 → 最多探测 3 个会话，找有标题/歌手的
+    // 2) 都不在播放 → 最多探测 2 个会话，找有标题/歌手的
+    //    （3 个 × 600 ms = 最坏 1.8 s，正好是「切歌后要等一会儿」的主因之一）
     let mut first_with_artist: Option<(
         GlobalSystemMediaTransportControlsSession,
         Option<GlobalSystemMediaTransportControlsSessionMediaProperties>,
     )> = None;
     let mut first_with_artist_idx = 0usize;
-    for (i, s) in all.iter().enumerate().take(3) {
-        let props = read_media_props(s, 600);
+    for (i, s) in all.iter().enumerate().take(2) {
+        let props = read_media_props(s, 300);
         let (t, a, img) = summarize_props(&props);
         diag.push(format!(
             "#{}({})|t={}|a={}|img={}",
@@ -649,7 +681,26 @@ pub fn get_music_info_blocking() -> Result<MusicInfo, String> {
     info.sessions_diag = Some(truncate_diag(&diag_parts));
 
     let Some((session, preloaded_props)) = picked else {
+        // 一个会话都没有：可能真是没在放歌，也可能是暂停后播放器把会话摘掉了。
+        // 后者在 30 s 内沿用上一首的信息、标成暂停，让岛里的音乐模块留住；
+        // 超过宽限就当作真的结束了，清空并让前端把模块收起来。
         let mut last = last_music_lock().lock().unwrap();
+        if let Some(prev) = last.as_ref() {
+            let fresh = prev.seen.map(|s| s.elapsed() <= MUSIC_GRACE).unwrap_or(false);
+            if fresh {
+                info.active = true;
+                info.playing = false;
+                info.status = Some("paused".into());
+                info.title = prev.title.clone();
+                info.artist = prev.artist.clone();
+                info.position = prev.position;
+                info.duration = prev.duration;
+                info.cover_url = prev.cover_url.clone();
+                info.app_name = prev.app_name.clone();
+                info.diag = Some("会话已消失，按暂停保留".into());
+                return Ok(info);
+            }
+        }
         let had_last = last.is_some();
         *last = None;
         let mut cover = cover_cache_lock().lock().unwrap();
@@ -672,7 +723,7 @@ pub fn get_music_info_blocking() -> Result<MusicInfo, String> {
     // media properties —— 挑选阶段已经读过就直接复用，**整拍只发这一次请求**
     let media_props_opt = match preloaded_props {
         Some(p) => Some(p),
-        None => read_media_props(&session, 3000),
+        None => read_media_props(&session, 700),
     };
 
     if let Some(media_props) = media_props_opt.as_ref() {
@@ -759,6 +810,7 @@ pub fn get_music_info_blocking() -> Result<MusicInfo, String> {
     if let Ok(playback) = session.GetPlaybackInfo() {
         if let Ok(status) = playback.PlaybackStatus() {
             info.playing = playback_status_to_bool(status);
+            info.status = Some(playback_status_label(status).into());
         }
     }
 
@@ -850,6 +902,8 @@ pub fn get_music_info_blocking() -> Result<MusicInfo, String> {
             position: info.position,
             duration: info.duration,
             cover_url: info.cover_url.clone(),
+            app_name: info.app_name.clone(),
+            seen: Some(Instant::now()),
         });
     }
 
@@ -884,7 +938,10 @@ pub fn control_music_blocking(action: &str) -> Result<(), String> {
     };
 
     let op = result_op.map_err(|e| format!("control op: {}", e))?;
-    wait_async(&op, 5000).map_err(|e| format!("await control: {}", e))?;
+    // **不要等播放器把异步操作跑完**：酷狗这类播放器的 TryPlay/TryPause 异步
+    // 经常永远不 Complete，原来等 5s 会让岛里的按钮「点了没反应」—— 用户看到
+    // 的就是「暂停键有延迟」。请求已经发出去了就算成功，下一拍轮询会反映真实状态。
+    let _ = wait_async(&op, 600);
     Ok(())
 }
 

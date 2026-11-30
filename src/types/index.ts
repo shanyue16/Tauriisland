@@ -89,6 +89,8 @@ export interface Settings {
   // 高级
   autoStart: boolean;
   debugMode: boolean;
+  /** 是否把启动日志写入本地文件（设置页「开发者」）。默认开。 */
+  logToFile: boolean;
 
   // 显示器
   multiMonitor: boolean;
@@ -287,6 +289,7 @@ export const DEFAULT_SETTINGS: Settings = {
 
   autoStart: true,
   debugMode: false,
+  logToFile: true,
 
   multiMonitor: false,
   dpiAware: true,

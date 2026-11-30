@@ -95,6 +95,14 @@ export function useMusic() {
   // SMTC 元数据缓存
   const lastLutRef = useRef<number | null>(null);
   const lastRawPosRef = useRef<number>(0);
+  /** 上一拍的 SMTC 原始状态：状态变化时无条件打一行日志，便于事后取证 */
+  const prevStatusRef = useRef<string>("");
+  /**
+   * 最近 3 拍的原始状态。酷狗实测会把 PlaybackStatus 在 paused / playing 之间
+   * **每拍来回跳**（见 2026-11-30 的 F12 取证），单拍判定会让 UI 每 500ms
+   * 闪一次播放/暂停、本地时钟反复启停。取多数票（2/3）就能压住抖动。
+   */
+  const statusHistRef = useRef<string[]>([]);
   const lastTrackStablePollsRef = useRef<number>(0); // 同一 track 连续 poll 次数
 
   // 上一拍还没回来就跳过这一拍：Rust 侧 SMTC 采集跑在单线程 STA 队列上，
@@ -225,16 +233,51 @@ export function useMusic() {
       const rawDur = m.duration || 0;
       // Stage 报的时长（秒）；只在核对通过时非 0
       const stageDurSec = stageSnap ? stageSnap.durationMs / 1000 : 0;
-      // 时间线完全缺失的播放器（酷狗）：SMTC 没有 position/duration，
-      // 且其 PlaybackStatus 可能报非播放态，这里按"有会话即视为在播"驱动本地时钟，
-      // 否则进度条会永久停在 0。
-      // **Stage 有真时间线时就不需要这个兜底了** —— 否则暂停也会被当成在播。
+      // 时间线完全缺失的播放器（酷狗）：SMTC 没有 position/duration。
+      // 过去这里对「有会话但没时间线」一律当在播，否则进度条永久停在 0 ——
+      // 代价是**暂停后也在当在播**，进度条一直往上走。
+      //
+      // 现在 Rust 侧会带上原始 `status`：只要它明确说 paused/stopped，
+      // 就以它为准；只有在状态缺失/unknown 时才退回「有会话即视为在播」。
+      // **Stage 有真时间线时不需要这个兜底** —— 否则暂停也会被当成在播。
       const hasTimeline = (rawDur > 5 && rawDur < 3600) || rawPos > 0 || stageSnap !== null;
+      const smtcStatus = (m.status ?? "").toLowerCase();
+      const statusKnown = smtcStatus !== "" && smtcStatus !== "unknown";
+      // 抖动压制**只对没有时间线的播放器做**（酷狗那种逐拍在 paused/playing 之间跳）。
+      // 有时间线的播放器（Folia / 网易云…）单拍状态就可信，多数票只会白白多等一拍，
+      // 实测表现为「Folia 暂停后要两秒才变」。
+      const hist = statusHistRef.current;
+      hist.push(smtcStatus);
+      if (hist.length > 3) hist.shift();
+      let statusPaused: boolean;
+      if (hasTimeline) {
+        statusPaused =
+          smtcStatus === "paused" || smtcStatus === "stopped" || smtcStatus === "closed";
+      } else {
+        const pausedVotes = hist.filter(
+          (s) => s === "paused" || s === "stopped" || s === "closed",
+        ).length;
+        const playingVotes = hist.filter((s) => s === "playing").length;
+        statusPaused =
+          pausedVotes >= 2
+            ? true
+            : playingVotes >= 2
+              ? false
+              : smtcStatus === "paused" ||
+                smtcStatus === "stopped" ||
+                smtcStatus === "closed";
+      }
+      const stagePlaying = stageSnap !== null && stageSnap.playerState === "PLAYING";
+      // Stage 是「它自己那台播放器」的权威：说暂停就暂停，不要再等 SMTC 跟上
+      // （Folia 暂停后 SMTC 的状态要过 ~2s 才变，这就是「Folia 延迟两秒」的来源）。
+      const stagePaused =
+        stageSnap !== null &&
+        (stageSnap.playerState === "PAUSED" || stageSnap.playerState === "STOPPED");
       const playing =
-        m.playing ||
-        (m.active && !hasTimeline) ||
-        // Stage 说在播就按在播（酷狗在 SMTC 侧的 PlaybackStatus 不可信）
-        (stageSnap !== null && stageSnap.playerState === "PLAYING");
+        stagePlaying ||
+        (!stagePaused &&
+          !statusPaused &&
+          (m.playing || (m.active && !hasTimeline && !statusKnown)));
       const lut = m.timeline_lut ?? null;
 
       // —— 换歌检测 ——
@@ -312,11 +355,22 @@ export function useMusic() {
       }
 
       // —— 暂停 / 播放切换 ——
-      if (playing !== playingRef.current) {
+      const playingChanged = playing !== playingRef.current;
+      if (playingChanged) {
         playingRef.current = playing;
         if (playing) {
-          // 恢复播放 → 重新对齐基准
-          progressBaseRef.current = rawPos;
+          // 恢复播放 → 重新对齐基准。
+          //
+          // 关键：**没有时间线的播放器不能用 rawPos 当基准**（酷狗 rawPos 恒为 0）。
+          // 原来无条件 `progressBase = rawPos`，于是每次「暂停→继续」都从 0 重新计数；
+          // 而酷狗的上报状态还会在 paused/playing 之间来回跳，一次切歌里就会反复归零。
+          // 所以这里优先接住当前已经走到哪儿（effectivePosRef），只有 SMTC 真给了
+          // 位置（rawPos > 0）时才以它为准。
+          const resumeBase =
+            rawPos > 0
+              ? rawPos
+              : effectivePosRef.current || progressBaseRef.current || 0;
+          progressBaseRef.current = resumeBase;
           progressBaseTsRef.current = nowTs;
           ensureTick();
         } else {
@@ -393,6 +447,29 @@ export function useMusic() {
       };
 
       setData(finalData);
+
+      // 调试：开调试模式时每拍都打；否则只在**状态/曲目/播放态变化**时打一行，
+      // 这样用户不用去开设置也能在 F12 里留下证据（过去「控制台无输出」就是因为
+      // 整段日志被 debugMode 门控掉了）。
+      if (
+        useSettings.getState().settings.debugMode ||
+        playingChanged ||
+        trackChanged ||
+        prevStatusRef.current !== smtcStatus
+      ) {
+        console.info("[useMusic] tick", {
+          active: finalData.active,
+          playing: finalData.playing,
+          status: finalData.status ?? null,
+          hasTimeline,
+          title: finalData.title,
+          artist: finalData.artist,
+          position: finalData.position,
+          diag: finalData.diag ?? null,
+          sessions: finalData.sessions_diag ?? null,
+        });
+        prevStatusRef.current = smtcStatus;
+      }
     } catch (err) {
       console.warn("[useMusic] poll error:", err);
       playingRef.current = false;

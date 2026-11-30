@@ -9,6 +9,7 @@ import MonitorSettings from "./settings/MonitorSettings";
 import NotificationSettings from "./settings/NotificationSettings";
 import ShortcutsSettings from "./settings/ShortcutsSettings";
 import About from "./settings/About";
+import DeveloperSettings from "./settings/DeveloperSettings";
 import {
   PaletteIcon,
   MoveIcon,
@@ -20,6 +21,7 @@ import {
   MonitorIcon,
   BellIcon,
   InfoIcon,
+  TerminalIcon,
 } from "./Icons";
 import { useSettings } from "../stores/settings";
 import { useI18n } from "../i18n";
@@ -35,6 +37,7 @@ type TabKey =
   | "notification"
   | "advanced"
   | "monitor"
+  | "developer"
   | "about";
 
 type IconType = ComponentType<SVGProps<SVGSVGElement> & { size?: number }>;
@@ -49,6 +52,7 @@ const TABS: { key: TabKey; labelKey: string; Icon: IconType }[] = [
   { key: "notification", labelKey: "settings.tabs.notification", Icon: BellIcon },
   { key: "advanced", labelKey: "settings.tabs.advanced", Icon: WrenchIcon },
   { key: "monitor", labelKey: "settings.tabs.monitor", Icon: MonitorIcon },
+  { key: "developer", labelKey: "settings.tabs.developer", Icon: TerminalIcon },
   { key: "about", labelKey: "settings.tabs.about", Icon: InfoIcon },
 ];
 
@@ -130,6 +134,7 @@ export default function SettingsPanel() {
           {active === "notification" && <NotificationSettings />}
           {active === "advanced" && <AdvancedSettings />}
           {active === "monitor" && <MonitorSettings />}
+          {active === "developer" && <DeveloperSettings />}
           {active === "about" && <About />}
         </div>
       </div>

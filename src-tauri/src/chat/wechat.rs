@@ -335,12 +335,34 @@ pub fn snapshot() -> Result<Vec<ChatRow>, String> {
 
 // ── 长生命周期读者（扣住元素引用，窗口藏起来也能续读）────────
 
+/// 可信的会话行数下限。
+///
+/// 低于这个数**不能当成真相**：微信的树在重建时（刚打开主窗口、刚登录）会先露出
+/// 一两个 `ChatSessionCell` 壳，而低完整性/权限不对等的进程更是只能看到 2 个节点
+/// （`uia.rs` 顶部注释记着这次实测：同一窗口普通终端 175 个、低完整性进程 2 个）。
+/// 拿这种结果去换基线，等树长全时剩下的会话会被整批当成新消息补发一遍。
+pub const MIN_TRUSTED_ROWS: usize = 3;
+
+/// 这次读到的树处于什么状态（决定调用方是「再等等」还是「请用户处理」）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TreeState {
+    /// 没找到窗口：微信没登录 / 已退出。有 `held` 时会继续续读。
+    #[default]
+    Absent,
+    /// 窗口在、但树还没长出来，或只露出一两个壳（正在重建 / 看得不够）。**不要覆盖 `held`**。
+    Building,
+    /// 正常：实时读到（或续读到）的行数达到可信下限。
+    Live,
+}
+
 /// 一次读取的结果。
 #[derive(Clone, Debug, Default)]
 pub struct ReadOutcome {
     pub rows: Vec<ChatRow>,
     /// 这次是从**保留的元素引用**读出来的（说明窗口此刻读不到：关到托盘、或微信在重启）。
     pub from_held: bool,
+    /// 树的状态。调用方**先看这个再看 `rows`**：`Building` + 少量行不代表数据是真的。
+    pub tree: TreeState,
 }
 
 /// 自己保管元素引用的读者。
@@ -395,6 +417,7 @@ pub fn refresh_now(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome,
         self.from_held = true;
         Ok(ReadOutcome {
             from_held: true,
+            tree: TreeState::Live,
             rows: refreshed
                 .iter()
                 .map(|row| parse_row(&row.raw_name, &row.automation_id))
@@ -409,13 +432,17 @@ pub fn held_len(&self) -> usize {
     }
 
     /// 上一次读是不是走的「续读」路径。
-    /// 读一遍：先试实时窗口；读不到就刷新保留的元素引用。
+    /// 读一遍：先试实时窗口；读不到（或只读到壳）就刷新保留的元素引用。
+    ///
+    /// **判定顺序很重要**：只有 `total >= MIN_TRUSTED_ROWS` 或 `total >= held.len()`
+    /// 才敢用实时结果替换 `held`。否则一律落到续读分支 —— 宁可这几轮用旧行，
+    /// 也不要拿「1~2 个壳」把基线换掉（那会把整批会话重新当成新消息补发一遍）。
     pub fn read(&mut self, automation: &IUIAutomation) -> Result<ReadOutcome, String> {
         let cache = self.cache_request(automation)?;
         if let Some(win) = find_window() {
             let condition = uia::class_condition(automation, CELL_CLASS)?;
             match uia::query_live(automation, &win, &condition, ROW_LIMIT, &cache) {
-                Ok(live) if live.total > 0 => {
+                Ok(live) if live.total >= MIN_TRUSTED_ROWS || live.total >= self.held.len() => {
                     let rows = live
                         .rows
                         .iter()
@@ -426,30 +453,47 @@ pub fn held_len(&self) -> usize {
                     return Ok(ReadOutcome {
                         rows,
                         from_held: false,
+                        tree: TreeState::Live,
                     });
                 }
-                // 窗口在、但树已经没了（正被微信拆掉）：落到续读分支
-                Ok(_) => {}
-                // 窗口正好在关闭途中：也落到续读分支，别让一次竞态丢掉这一轮
-                Err(_) => {}
+                // 树还没长出来（`total == 0`）、只长出一两个壳、或正被微信拆掉：
+                // 都落到续读分支，**不覆盖 `held`**。
+                Ok(_) | Err(_) => {}
             }
+
+            return Ok(self.refresh_held_with(cache, TreeState::Building));
         }
 
+        // 没有窗口：微信没登录或退出去了。（关到托盘不算 —— 那种情况窗口仍在，
+        // 只是树被拆掉，走上面的 `Building` 分支。）
+        Ok(self.refresh_held_with(cache, TreeState::Absent))
+    }
+
+    /// 用扣住的元素引用刷新一轮；`held` 为空时返回空行 + 给定的树状态。
+    fn refresh_held_with(
+        &mut self,
+        cache: IUIAutomationCacheRequest,
+        tree: TreeState,
+    ) -> ReadOutcome {
         if self.held.is_empty() {
             self.from_held = false;
-            return Ok(ReadOutcome::default());
+            return ReadOutcome {
+                rows: Vec::new(),
+                from_held: false,
+                tree,
+            };
         }
-        let cache = self.cache_request(automation)?;
         let refreshed = uia::refresh_held(&mut self.held, &cache);
         let rows = refreshed
             .iter()
             .map(|row| parse_row(&row.raw_name, &row.automation_id))
             .collect();
         self.from_held = true;
-        Ok(ReadOutcome {
+        ReadOutcome {
             rows,
             from_held: true,
-        })
+            tree,
+        }
     }
 }
 

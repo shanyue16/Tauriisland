@@ -70,6 +70,7 @@ export function useScrub(opts: {
     // Island 的 onMouseLeave 见到 hold 就不安排收起。
     if (!draggingRef.current) pointerHolds += 1;
     draggingRef.current = true;
+    armSafety();
     // 捕获指针：拖到岛外（甚至窗口外）也还能收到 move，松手不会丢
     e.currentTarget.setPointerCapture(e.pointerId);
     setScrubSec(secFromPointer(e.clientX));
@@ -127,9 +128,45 @@ const SKIP_TOLERANCE_SEC = 2.5;
 // 很容易短暂移出岛体。没有这个 hold 的话，拖动会在半路被收起打断。
 // 用计数而不是布尔：理论上可能有两个条同时被拖（目前没有，但计数不会因此出错）。
 let pointerHolds = 0;
+/** 兜底定时器：超过这个时长无论有没有收到 pointerup 都放行 */
+let holdSafetyTimer: number | null = null;
+const HOLD_SAFETY_MS = 20_000;
+
+function clearSafety() {
+  if (holdSafetyTimer !== null) {
+    window.clearTimeout(holdSafetyTimer);
+    holdSafetyTimer = null;
+  }
+}
+
+function armSafety() {
+  clearSafety();
+  holdSafetyTimer = window.setTimeout(releaseAllHolds, HOLD_SAFETY_MS);
+}
 
 function releasePointerHold(): void {
   pointerHolds = Math.max(0, pointerHolds - 1);
+  if (pointerHolds === 0) clearSafety();
+}
+
+/**
+ * 放掉所有 hold（不看计数）。
+ *
+ * 为什么需要它：松手事件不一定能送到处理函数 —— 拖动中岛收起导致进度条被卸载、
+ * 指针捕获失效、或者干脆在窗口外松手，`onPointerUp` 就永远不会来。那样计数一直
+ * 停在 1，`isPointerHeld()` 永远是 true，`onMouseLeave` 就再也不会安排收起 ——
+ * 症状正是「鼠标移开界面后不坍缩回失焦态」。
+ */
+function releaseAllHolds(): void {
+  pointerHolds = 0;
+  clearSafety();
+}
+
+if (typeof window !== "undefined") {
+  // 捕获阶段挂，先于 React 的处理函数跑；重复调用是无害的（计数归零而已）。
+  window.addEventListener("pointerup", releaseAllHolds, true);
+  window.addEventListener("pointercancel", releaseAllHolds, true);
+  window.addEventListener("blur", releaseAllHolds);
 }
 
 /** 现在是否正在拖动某条进度条（Island 的 onMouseLeave 用它决定要不要安排收起） */

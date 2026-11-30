@@ -231,7 +231,7 @@ export default function SettingsWindow() {
             data-tauri-drag-region
             style={{ color: theme.text }}
           >
-            设置
+            {t("settings.window.title")}
           </span>
           <span
             className="text-[10px] opacity-45"
@@ -299,7 +299,7 @@ export default function SettingsWindow() {
               {dirty ? t("settings.window.save") : t("settings.window.saved")}
             </button>
             <BarButton
-              label="最小化"
+              label={t("settings.window.minimize")}
               onClick={() => void win.minimize().catch(() => {})}
               dark={dark}
             >
@@ -308,7 +308,7 @@ export default function SettingsWindow() {
               </svg>
             </BarButton>
             <BarButton
-              label={maximized ? "还原" : "最大化"}
+              label={maximized ? t("settings.window.restore") : t("settings.window.maximize")}
               onClick={toggleMaximize}
               dark={dark}
             >
@@ -324,7 +324,7 @@ export default function SettingsWindow() {
               </svg>
             </BarButton>
             <BarButton
-              label="关闭"
+              label={t("settings.window.close")}
               danger
               onClick={() => void win.close().catch(() => {})}
               dark={dark}

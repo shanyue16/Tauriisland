@@ -21,6 +21,7 @@ export const zhCN: Dict = {
   "settings.tabs.notification": "通知",
   "settings.tabs.advanced": "高级",
   "settings.tabs.monitor": "显示器",
+  "settings.tabs.developer": "开发者",
   "settings.tabs.about": "关于",
 
   // ── 设置：快捷键 ──
@@ -173,6 +174,11 @@ export const zhCN: Dict = {
   "settings.quick.hint": "更多设置见独立窗口",
   "settings.quick.more": "更多设置…",
   "settings.window.hint": "改动会立即在灵动岛里预览，点「保存」才写入设置文件",
+  "settings.window.title": "设置",
+  "settings.window.minimize": "最小化",
+  "settings.window.maximize": "最大化",
+  "settings.window.restore": "还原",
+  "settings.window.close": "关闭",
   "settings.window.save": "保存",
   "settings.window.saved": "已保存",
   "settings.window.unsavedTitle": "有未保存的修改",
@@ -269,10 +275,31 @@ export const zhCN: Dict = {
   "settings.notification.chatWeChatHint":
     "每秒读一次微信会话列表，未读数增加才提醒；微信在前台或弹着对话框时只同步不打扰。微信的界面树要「被打开过一次」才存在，读不到时会提示你打开一次。请让微信窗口至少露出 9 条会话（默认高度正好 9 条）：只认第一页里的新会话，往下滚动翻出的旧消息不会误报。",
   "settings.notification.chatStatusOk": "运行中，读到 {count} 个会话",
+  "settings.notification.chatStatusBuilding": "正在读取会话列表…",
   "settings.notification.chatStatusNeedsPrime":
     "未就绪：请打开一次微信窗口（之后收起也没关系）",
 
   // ── 设置：关于 ──
+  "settings.developer.title": "开发者",
+  "settings.developer.desc":
+    "应用启动日志。双击没反应、只有管理员能启动这类故障，看这里就能定位。日志默认写入本地文件；关掉后只保留在内存里，本页仍可见。",
+  "settings.developer.path": "日志位置",
+  "settings.developer.loading": "读取中…",
+  "settings.developer.integrity": "进程完整性",
+  "settings.developer.persist": "写入本地日志文件",
+  "settings.developer.refresh": "刷新",
+  "settings.developer.copy": "复制",
+  "settings.developer.export": "导出",
+  "settings.developer.reveal": "打开所在文件夹",
+  "settings.developer.clear": "清空",
+  "settings.developer.empty": "暂无日志。",
+  "settings.developer.copied": "已复制到剪贴板",
+  "settings.developer.copyFailed": "复制失败",
+  "settings.developer.exported": "已导出到 {path}",
+  "settings.developer.exportHint":
+    "导出不会弹保存对话框：按 下载\\tauriisland-log-<时间戳>.txt → %LOCALAPPDATA%\\Tauriisland\\logs → %TEMP%\\Tauriisland-logs 依次尝试，成功后页面上会显示落盘路径。",
+  "settings.developer.cleared": "已清空",
+  "settings.developer.exportedAt": "上一次导出",
   "settings.about.title": "关于",
   "settings.about.subtitle": "Windows 灵动岛",
   "settings.about.version": "版本 {version}",

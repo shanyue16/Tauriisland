@@ -18,7 +18,12 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-store = "2"
 tauri-plugin-autostart = "2"
-tauri-plugin-http = "2"
+# ⚠️ 关掉默认的 `cookies` 特性：它会在 setup 里对
+#    %LOCALAPPDATA%\com.tauriisland.app\cache 做 create_dir_all + 打开 .cookies，
+#    用户侧非提权启动时这一步报 `os error 5（拒绝访问）` → 整个应用起不来
+#    （panic: failed to initialize plugin `http`）。我们只发无状态的 GET，
+#    不依赖 cookie 持久化，关掉即可根除这条启动失败路径。
+tauri-plugin-http = { version = "2", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy"] }
 # 发送系统通知（toast）。未打包桌面应用可以直接发，不需要 MSIX 包标识。
 # ⚠️ desktop 端只用到 title / body / icon / sound —— 官方文档明确
 #    "scheduling, grouping and action related options are ignored"，

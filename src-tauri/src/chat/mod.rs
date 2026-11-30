@@ -244,6 +244,13 @@ const NOTICE_TTL_SECS: i64 = 1800;
 /// 轮询间隔。用户定的 1 s —— UIA 一次遍历 11–35 ms，代价可忽略。
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+/// 微信「树正在建」时的重试节奏：打开主窗口后会话列表要 0.5–2 s 才长全，
+/// 这一个间隔远小于 1 s 的轮询，又不会把 UIA 线程压满。
+const READY_RETRY: Duration = Duration::from_millis(300);
+
+/// 一次轮询里最多等多久（8 × 300 ms ≈ 2.4 s）。超过就交给「未就绪」分支。
+const READY_GRACE: Duration = Duration::from_millis(2500);
+
 /// 读不到微信时那张「请打开一次」提示卡留多久。它是提示而不是消息，别占着岛太久。
 const HINT_TTL_SECS: i64 = 600;
 
@@ -320,6 +327,33 @@ fn read_wechat() -> Result<wechat::ReadOutcome, String> {
     })
 }
 
+/// 读一轮微信，并在「树还没长出来」时按 `READY_RETRY` 重试（最多 `READY_GRACE`）。
+///
+/// 为什么要重试而不是等下一轮 1 s 轮询：用户点开微信主窗口的那一下，窗口已经在了，
+/// 树却在重建 —— 只读一次会读到 0~2 行，正是「打开主窗口后不读取 / 只读到 2 个会话」
+/// 的现场（低完整性与权限不对等的进程也长这样，见 `wechat::TreeState`）。
+/// 重试只发生在 `Building`；`Absent`（窗口根本不在）直接返回，不空转。
+fn read_wechat_ready() -> Result<wechat::ReadOutcome, String> {
+    let deadline = Instant::now() + READY_GRACE;
+    loop {
+        let outcome = read_wechat();
+        let usable = match &outcome {
+            Ok(outcome) => {
+                outcome.tree == wechat::TreeState::Live
+                    || outcome.rows.len() >= wechat::MIN_TRUSTED_ROWS
+            }
+            Err(_) => false,
+        };
+        if usable || Instant::now() >= deadline {
+            return outcome;
+        }
+        if matches!(&outcome, Ok(o) if o.tree == wechat::TreeState::Absent) {
+            return outcome;
+        }
+        std::thread::sleep(READY_RETRY);
+    }
+}
+
 /// 微信：读会话列表 → 差分 → 发卡。用户在看微信（或弹着对话框）时只同步基线。
 ///
 /// 微信的 UIA 树要「被打开过一次」才存在（交接文档 §9），而它登录时会自动开主窗口，
@@ -327,8 +361,12 @@ fn read_wechat() -> Result<wechat::ReadOutcome, String> {
 /// 关不掉的微信窗口），只发一条提示卡让用户自己打开一次。
 fn watch_wechat(app: &AppHandle) {
     let mut delta = wechat::Watcher::new();
-    // 边沿触发：只在「读不到」的第一次发一次状态事件与提示卡，避免每秒刷一遍。
-    let mut reported_needs_prime = false;
+    // 边沿触发：状态只在变化时发事件，避免每秒刷一遍设置页。
+    let mut reported_state: Option<&'static str> = None;
+    let mut reported_rows: Option<usize> = None;
+    // 连续几轮读不到可信行：第 1 轮报「正在建立索引」，第 2 轮起才报「未就绪」并放提示卡。
+    // `read_wechat_ready` 已经宽限了 2.4 s，再加一轮 1 s 足够分辨「在重建」与「真没开」。
+    let mut quiet_rounds = 0u32;
 
     loop {
         std::thread::sleep(POLL_INTERVAL);
@@ -337,30 +375,25 @@ fn watch_wechat(app: &AppHandle) {
         }
 
         let busy = wechat::busy_state();
+        let outcome = read_wechat_ready();
 
-        match read_wechat() {
-            Ok(outcome) if !outcome.rows.is_empty() => {
-                if reported_needs_prime {
-                    reported_needs_prime = false;
-                    emit_status(app, "wechat", "ok", Some(outcome.rows.len()));
-                }
+        let trusted = match &outcome {
+            Ok(outcome) => outcome.rows.len() >= wechat::MIN_TRUSTED_ROWS,
+            Err(_) => false,
+        };
 
-                // 无论发不发提醒，都要把基线推进一步 —— 否则「前台时看过的消息」
-                // 会在下次切走后被当成新消息补发一遍。
-                let events = delta.observe(outcome.rows);
-                if busy.suppresses_notice() || events.is_empty() {
-                    continue;
-                }
-                for event in events {
-                    let item = wechat_notice(&event.row, outcome.from_held);
-                    http_bridge::push_external(app, WECHAT_ID_BASE, item, NOTICE_TTL_SECS);
-                }
+        if !trusted {
+            if let Err(err) = &outcome {
+                // 窗口没了或 COM 抖动：下一轮再试，不刷屏。
+                eprintln!("[chat] 读微信失败: {err}");
             }
-            other => {
-                // 树是空的：这次开机微信还没被打开过（或正被重建）。
-                if !reported_needs_prime {
-                    reported_needs_prime = true;
-                    emit_status(app, "wechat", "needs_priming", None);
+            quiet_rounds = quiet_rounds.saturating_add(1);
+            let state = if quiet_rounds <= 1 { "building" } else { "needs_priming" };
+            if reported_state != Some(state) {
+                reported_state = Some(state);
+                reported_rows = None;
+                emit_status(app, "wechat", state, None);
+                if state == "needs_priming" {
                     http_bridge::push_external(
                         app,
                         WECHAT_ID_BASE,
@@ -368,11 +401,32 @@ fn watch_wechat(app: &AppHandle) {
                         HINT_TTL_SECS,
                     );
                 }
-                if let Err(err) = other {
-                    // 窗口没了或 COM 抖动：下一轮再试，不刷屏。
-                    eprintln!("[chat] 读微信失败: {err}");
-                }
             }
+            continue;
+        }
+
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            // 上面 trusted 为真时一定是 Ok，这里只是把错误吞掉继续下一轮。
+            Err(_) => continue,
+        };
+        let rows = outcome.rows.len();
+        quiet_rounds = 0;
+        if reported_state != Some("ok") || reported_rows != Some(rows) {
+            reported_state = Some("ok");
+            reported_rows = Some(rows);
+            emit_status(app, "wechat", "ok", Some(rows));
+        }
+
+        // 无论发不发提醒，都要把基线推进一步 —— 否则「前台时看过的消息」
+        // 会在下次切走后被当成新消息补发一遍。
+        let events = delta.observe(outcome.rows);
+        if busy.suppresses_notice() || events.is_empty() {
+            continue;
+        }
+        for event in events {
+            let item = wechat_notice(&event.row, outcome.from_held);
+            http_bridge::push_external(app, WECHAT_ID_BASE, item, NOTICE_TTL_SECS);
         }
     }
 }
@@ -432,9 +486,9 @@ fn watch_feishu(app: &AppHandle) {
 #[derive(Clone, Debug, Serialize)]
 pub struct SourceStatus {
     pub kind: String,
-    /// `"ok"` / `"needs_priming"`。
+    /// `"ok"` / `"building"`（窗口在、树还在长）/ `"needs_priming"`（树根本不在）。
     pub state: String,
-    /// 最近一次读到的会话行数（`needs_priming` 时没有）。
+    /// 最近一次读到的会话行数（`ok` 以外的状态没有）。
     pub rows: Option<usize>,
 }
 

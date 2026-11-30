@@ -111,6 +111,17 @@ export function InfoIcon(props: IconProps) {
   );
 }
 
+/** 设置页「开发者」：终端提示符。 */
+export function TerminalIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="2" y="3" width="20" height="18" rx="2.5" />
+      <path d="m7 9 3 3-3 3" />
+      <path d="M13 15h4" />
+    </svg>
+  );
+}
+
 export function SparklesIcon(props: IconProps) {
   return (
     <svg {...base(props)}>

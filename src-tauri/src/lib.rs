@@ -3,6 +3,7 @@
 //! 架构变化：去掉了 Python sidecar，所有 SMTC 采集通过 Tauri command 暴露。
 //! LRCLIB 歌词获取由前端直接 fetch（capabilities 已放行）。
 
+pub mod boot_log;
 mod chat;
 mod fullscreen;
 mod hotkeys;
@@ -213,6 +214,57 @@ async fn bridge_status() -> Result<http_bridge::BridgeStatus, String> {
     Ok(http_bridge::status())
 }
 
+// ── 设置页「开发者」：应用日志 ──────────────────────────────
+
+/// 开发者页的头部信息（日志位置 / 是否落盘 / 进程完整性）。
+#[derive(serde::Serialize)]
+struct AppLogInfo {
+    path: Option<String>,
+    persist: bool,
+    integrity: Option<String>,
+    hint: String,
+}
+
+#[tauri::command]
+fn app_log_info() -> AppLogInfo {
+    AppLogInfo {
+        path: boot_log::log_path().map(|p| p.display().to_string()),
+        persist: boot_log::persist(),
+        integrity: boot_log::integrity_rid().map(|rid| format!("{} (0x{rid:X})", boot_log::integrity_name(rid))),
+        hint: boot_log::log_hint(),
+    }
+}
+
+/// 读最近 N 行日志（默认 200，最多 600）。
+#[tauri::command]
+fn app_log_tail(max_lines: Option<usize>) -> Vec<String> {
+    boot_log::tail(max_lines.unwrap_or(200).min(600))
+}
+
+/// 开关「写入本地文件」。
+#[tauri::command]
+fn app_log_set_persist(enabled: bool) {
+    boot_log::set_persist(enabled);
+}
+
+#[tauri::command]
+fn app_log_clear() -> Result<(), String> {
+    boot_log::clear().map_err(|e| e.to_string())
+}
+
+/// 导出当前日志到 Downloads，返回落盘路径。
+#[tauri::command]
+fn app_log_export() -> Result<String, String> {
+    boot_log::export().map(|p| p.display().to_string())
+}
+
+/// 在资源管理器里选中日志文件。
+#[tauri::command]
+fn app_log_reveal() -> Result<(), String> {
+    let path = boot_log::log_path().ok_or_else(|| "日志文件不可用".to_string())?;
+    boot_log::reveal(&path)
+}
+
 // ── 聊天来源开关（微信 / 飞书） ──────────────────────────────
 
 /// 打开/关闭某个聊天来源的抓取。
@@ -271,6 +323,7 @@ fn set_hotkeys(app: tauri::AppHandle, quit: String, toggle: String) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    boot_log::log("run() entered");
     // `--settings`：直接从命令行打开设置窗口（桌面快捷方式、排查时不必先展开岛）。
     // 已有实例在跑时，第二个进程把「打开设置」的意图通过命名事件转交给它，自己照常退出。
     let open_settings_on_start = std::env::args().skip(1).any(|a| a == "--settings");
@@ -278,6 +331,34 @@ pub fn run() {
     // 单实例判定必须在任何窗口/托盘/线程创建之前 —— 第二个实例直接在这里退出，
     // 只负责把已有的那个叫醒（见 single_instance 模块注释）。
     single_instance::ensure_single_instance(open_settings_on_start);
+    boot_log::log("single-instance ok");
+
+    // 环境自检：用户侧「非提权双击 → 没有任何窗口、也没有日志」那次，
+    // 连 %LOCALAPPDATA% 都写不进去；这里把每个目录的真实写入结果记下来，
+    // 让下一次复现能直接指出是哪一步 EACCES。
+    boot_log::self_check("com.tauriisland.app");
+
+    // 低完整性 = 被受限沙箱启动（DSH/预览器/部分安全软件），它写不了自己的 AppData，
+    // WebView2 也必然建不起来（表现为 0x800700AA「请求的资源在使用中」这种误导性错误）。
+    // 与其让用户看一个看不懂的 panic，不如直接告诉他怎么正确地启动。
+    if let Some(rid) = boot_log::integrity_rid() {
+        if rid < 0x2000 {
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "（未知路径）".into());
+            boot_log::log(&format!(
+                "abort: 低完整性进程（0x{rid:X}），AppData 不可写，跳过 WebView2 创建"
+            ));
+            boot_log::fail_dialog(&format!(
+                "Tauriisland 无法在这个环境里启动。\n\n\
+                 当前进程完整性 = Low（0x{rid:X}，S-1-16-4096）：它是被受限沙箱启动的，\
+                 无法写入 %LOCALAPPDATA%，WebView2 也就建不起来。\n\n\
+                 请打开「文件资源管理器」，定位到：\n{exe}\n然后直接双击它。\n\
+                 不要从聊天窗口、预览器或其它受限容器里点开。"
+            ));
+            std::process::exit(2);
+        }
+    }
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -300,12 +381,19 @@ pub fn run() {
             set_hotkeys,
             set_http_bridge,
             bridge_status,
+            app_log_info,
+            app_log_tail,
+            app_log_set_persist,
+            app_log_clear,
+            app_log_export,
+            app_log_reveal,
             set_chat_watch,
             chat_status,
             chat::chat_probe,
             open_settings_window,
         ])
         .setup(move |app| {
+            boot_log::log("setup() entered");
             // 初始隐藏 → 防止窗口在 (0,0) 闪一下
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(Some(monitor)) = window.current_monitor() {
@@ -358,7 +446,14 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building tauri application");
+        .unwrap_or_else(|e| {
+            boot_log::log(&format!("build() failed: {e}"));
+            boot_log::fail_dialog(&format!(
+                "Tauriisland 初始化失败：\n\n{e}\n\n日志：{}",
+                boot_log::log_hint()
+            ));
+            panic!("error while building tauri application: {e}");
+        });
 
     app.run(|app, event| match event {
         // "所有窗口都关闭 → 退出"是 Tauri 的默认行为，但对托盘常驻的桌面小组件是错的：

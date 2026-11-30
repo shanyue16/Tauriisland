@@ -318,6 +318,7 @@ function normalizeSettings(raw: unknown): Settings {
     // 高级
     autoStart: bool(r.autoStart, d.autoStart),
     debugMode: bool(r.debugMode, d.debugMode),
+    logToFile: bool(r.logToFile, d.logToFile),
     // 显示器
     multiMonitor: bool(r.multiMonitor, d.multiMonitor),
     dpiAware: bool(r.dpiAware, d.dpiAware),

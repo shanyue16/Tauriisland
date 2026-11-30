@@ -696,7 +696,7 @@ export default function NotificationSettings() {
  */
 type ChatSourceStatus = {
   kind: string;
-  /** `"ok"` / `"needs_priming"` */
+  /** `"ok"` / `"building"` / `"needs_priming"` */
   state: string;
   rows: number | null;
 };
@@ -731,6 +731,15 @@ function ChatSourcesCard() {
     if (!enabled) return null;
     const s = statuses[kind];
     if (!s) return null;
+    if (s.state === "building") {
+      // 窗口在、树还没长出来（刚打开微信的那 1–3 s）。这里只是「稍等」，
+      // 别报成 needs_priming —— 那句话会让用户误以为自己什么都没打开。
+      return (
+        <div className="text-[11px] pl-[52px] -mt-2" style={{ color: "var(--text-secondary)" }}>
+          {t("settings.notification.chatStatusBuilding")}
+        </div>
+      );
+    }
     if (s.state === "needs_priming") {
       return (
         <div className="text-[11px] pl-[52px] -mt-2" style={{ color: "var(--warning, #D97706)" }}>

@@ -136,6 +136,38 @@ function useChatWatchSync() {
   }, []);
 }
 
+/**
+ * 让「写入本地日志」跟随设置。
+ *
+ * 和上面两个 hook 同一形态：开关的真源是设置，但真正落盘与否是 Rust 侧的
+ * 一个原子标志。如果只在「开发者」页里推，用户关掉后重启应用会先按默认值
+ * 写一堆日志，直到他再打开那一页 —— 所以挂载时就按磁盘设置推一次。
+ */
+function useLogPersistSync() {
+  useEffect(() => {
+    let cancelled = false;
+    let applied: boolean | null = null;
+
+    const apply = () => {
+      if (cancelled) return;
+      const { logToFile } = useSettings.getState().settings;
+      if (applied === logToFile) return;
+      applied = logToFile;
+      void invoke("app_log_set_persist", { enabled: logToFile }).catch(() => {
+        /* 日志开关失败不值得打扰用户 */
+      });
+    };
+
+    void settingsReady.then(apply);
+    const unsubscribe = useSettings.subscribe(apply);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+}
+
 export default function App() {
   // 设置窗口与岛是同一份 bundle：按 label 分流，岛的那棵挂 HTTP 桥同步
   if (currentWindowLabel() === "settings") return <SettingsWindow />;
@@ -146,6 +178,7 @@ function IslandRoot() {
   useHttpBridgeSync();
   useChatWatchSync();
   useSettingsPreviewSync();
+  useLogPersistSync();
   // 兜住渲染期异常：岛是常驻悬浮窗，静默卸载 = 用户眼里「岛凭空消失」且无法自救
   return (
     <IslandErrorBoundary>

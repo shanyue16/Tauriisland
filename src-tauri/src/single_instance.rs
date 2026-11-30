@@ -37,11 +37,26 @@ mod imp {
     pub fn try_activate_existing() -> bool {
         let handle = match unsafe { OpenEventW(EVENT_MODIFY_STATE, false, EVENT_NAME) } {
             Ok(h) => h,
-            Err(_) => return false,
+            Err(e) => {
+                crate::boot_log::log(&format!("single-instance: OpenEventW failed: {e}"));
+                // ACCESS_DENIED = 已有实例在**更高完整性**下运行（管理员启动）。
+                // 我们既唤不醒它也建不了同名事件，用户看到的就是「双击没反应」——
+                // 必须给一句人话，而不是静默继续。
+                if e.code().0 as u32 == 0x8007_0005 {
+                    crate::boot_log::fail_dialog(
+                        "检测到另一个以管理员身份运行的 Tauriisland。\n\n\
+                         普通权限无法唤醒它：请先在该实例的托盘菜单选「退出」，\n\
+                         或在任务管理器里结束它，再重新双击启动。\n\n\
+                         日志：%LOCALAPPDATA%\\Tauriisland\\logs\\startup.log",
+                    );
+                }
+                return false;
+            }
         };
         // 叫醒可能失败（对方正在退出），失败也照样退出：文档要求就是「不允许两个实例」。
         let _ = unsafe { SetEvent(handle) };
         let _ = unsafe { CloseHandle(handle) };
+        crate::boot_log::log("single-instance: handoff to existing instance -> exit(0)");
         true
     }
 
@@ -50,8 +65,12 @@ mod imp {
         match unsafe { CreateEventW(None, false, false, EVENT_NAME) } {
             Ok(handle) => {
                 let _ = ACTIVATE_EVENT.set(handle.0 as usize);
+                crate::boot_log::log("single-instance: activate event created");
             }
-            Err(e) => eprintln!("[single-instance] 创建命名事件失败（将允许多开）: {e}"),
+            Err(e) => {
+                crate::boot_log::log(&format!("single-instance: create activate event failed: {e}"));
+                eprintln!("[single-instance] 创建命名事件失败（将允许多开）: {e}");
+            }
         }
     }
 
@@ -71,8 +90,10 @@ mod imp {
         match unsafe { CreateEventW(None, false, false, SETTINGS_EVENT_NAME) } {
             Ok(handle) => {
                 let _ = SETTINGS_EVENT.set(handle.0 as usize);
+                crate::boot_log::log("single-instance: settings event created");
             }
             Err(e) => {
+                crate::boot_log::log(&format!("single-instance: create settings event failed: {e}"));
                 eprintln!("[single-instance] 创建「打开设置」事件失败（--settings 将只能开新实例）: {e}")
             }
         }
@@ -126,6 +147,7 @@ mod imp {
 /// `open_settings` = 本次启动带了 `--settings`：若是第二个实例，
 /// 除了叫醒已有实例，还请求它把设置窗口打开。
 pub fn ensure_single_instance(open_settings: bool) {
+    crate::boot_log::log(&format!("ensure_single_instance(open_settings={open_settings})"));
     #[cfg(windows)]
     {
         if imp::try_activate_existing() {
