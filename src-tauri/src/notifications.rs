@@ -331,6 +331,24 @@ pub fn change_fingerprint() -> (u64, u64, u64) {
     (wal_len, wal_mtime, db_mtime)
 }
 
+/// 本应用自己发出的通知的 AUMID。
+///
+/// Tauri 把 bundle identifier `com.tauriisland.app` 当作未打包应用的 AUMID（实测
+/// Windows 通知库里 `PrimaryId` 就是它）；早期诊断脚本
+/// `Temp/scripts/show_test_toast.ps1`（已删除）直接调 WinRT 时用的是
+/// `Tauriisland.SelfTest`。
+///
+/// 这些记录都不该回流成列表项：HTTP 回环桥那条已经在 `http_bridge` 的内存列表
+/// 里（`snapshot()` 会并进来），系统库里这一条只是同一条通知的镜像 —— 两边都列
+/// 就是「同一条通知出现两次」。日程提醒、设置页测试通知同理：岛内已经处理过，
+/// 不需要再从系统库里读一遍。
+///
+/// 故意用前缀匹配而不是全等：AUMID 可能带 `!App` 之类后缀，这里只关心是不是本应用。
+fn is_own_toast_app(app_id: &str) -> bool {
+    let lower = app_id.trim().to_ascii_lowercase();
+    lower.starts_with("com.tauriisland.app") || lower.starts_with("tauriisland.selftest")
+}
+
 /// 读一批系统通知（最新的在前）。
 ///
 /// `limit` 为 0 时用默认 20。任何一步失败都返回 `Err(String)`，由 Tauri command
@@ -356,10 +374,9 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
         // 只取 toast：`tile` 是磁贴更新（Widgets 天气等），不是通知，
         // 实测每条 11KB XML，不过滤会把列表灌满（plan §2.3）。
         //
-        // `Tauriisland.SelfTest` 是早期诊断脚本（Temp/scripts/show_test_toast.ps1）
-        // 直接调 WinRT 发出来的测试通知，对用户没有意义；但 Windows 会把这条记录
-        // 长期留在 wpndatabase 里，于是每次启动都被当成「历史通知」重新列出来。
-        // 脚本已删，这里再挡一道：系统库里还留着多少条，都不进岛。
+        // 本应用自己发出的记录（AUMID = `com.tauriisland.app`，以及早期诊断脚本
+        // 留下的 `Tauriisland.SelfTest`）不在这里用 SQL 过滤，而是在逐行读出来时
+        // 用 `is_own_toast_app()` 挡掉 —— 判定逻辑要能单测。
         let mut stmt = conn
             .prepare(
                 "SELECT n.Id,
@@ -374,7 +391,6 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
              LEFT JOIN HandlerAssets a
                     ON a.HandlerId = n.HandlerId AND a.AssetKey = 'IconUri'
              WHERE n.Type = 'toast'
-               AND COALESCE(h.PrimaryId, '') NOT LIKE 'Tauriisland.SelfTest%'
              ORDER BY n.ArrivalTime DESC
              LIMIT ?1",
             )
@@ -394,6 +410,12 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
         for row in rows {
             let (id, app_id, payload_blob, arrival, icon_uri) =
                 row.map_err(|e| format!("读取行失败: {}", e))?;
+
+            // 本应用自己发的 toast 不进列表：HTTP 回环桥的那条由 `http_bridge`
+            // 提供，其余（日程提醒等）岛内自己已经提醒过。
+            if is_own_toast_app(&app_id) {
+                continue;
+            }
 
             // payload 是明文 XML（实测）。非 UTF-8 时用 lossy，解析容错优先于报错。
             let payload = String::from_utf8_lossy(&payload_blob).to_string();
@@ -656,6 +678,20 @@ Steam 客户端登录区域：CN</text></binding></visual></toast>"#;
         // 没有映射、不是路径、没有 `!` → 原文返回（不猜，plan §3.4）
         assert_eq!(friendly_name("Some.Unknown.Package", ""), "Some.Unknown.Package");
         assert_eq!(friendly_name("", ""), "");
+    }
+
+    #[test]
+    fn detects_own_toast_app_id() {
+        // 本应用：Tauri 的 bundle identifier AUMID（大小写都要命中）
+        assert!(is_own_toast_app("com.tauriisland.app"));
+        assert!(is_own_toast_app("COM.Tauriisland.App!App"));
+        assert!(is_own_toast_app("  com.tauriisland.app  "));
+        // 早期诊断脚本留下的记录
+        assert!(is_own_toast_app("Tauriisland.SelfTest"));
+        // 别的应用不能被误伤
+        assert!(!is_own_toast_app("Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.AppL"));
+        assert!(!is_own_toast_app("Steam++.exe"));
+        assert!(!is_own_toast_app(""));
     }
 
     /// 真机冒烟：打印本机真实通知条数与耗时。

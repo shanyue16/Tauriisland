@@ -106,6 +106,8 @@ Content-Type: application/json
   不传或传 `false` 时这条通知只出现在岛内（适合高频脚本、构建日志）；传 `true` 时直接弹系统通知，
   **不受设置页「通知 → 发送通知」总开关限制**（请求显式点名要系统通知，与全局开关不是同一层语义）。
   幂等覆盖（`updated`）不会重复弹系统通知。
+  弹出去的那条 toast 也**不会**再作为「Windows 通知」记录回流到岛内列表：本应用自己
+  （AUMID `com.tauriisland.app`）产生的系统通知一律跳过，列表里只留 HTTP 这一条。
 - `icon`：**可选应用图标**，必须是 data URL（`data:image/png;base64,…`、`jpeg`、`webp`），
   ≤64000 字符；有图标时画在提醒里**蓝色竖线的左侧**（32×32）。**不接受 http(s) URL** ——
   岛不会为了一条通知去访问网络。空串等于没有图标。建议先把图缩到 128×128 再 base64。
@@ -246,6 +248,31 @@ curl -X POST "http://127.0.0.1:$PORT/tauriisland/notify" \
     "body": "通知正文",
     "ttl": 120
   }'
+```
+
+### PowerShell
+
+PowerShell 里手写 JSON 最容易踩的坑是**多加了反斜杠转义**：单引号字符串本来就能原样
+包住 JSON，写成 `-d '{\"title\":\"…\"}'` 会让服务端收到带反斜杠的文本并报
+`Failed to parse the request body as JSON: key must be a string`。另外 `curl` 在
+Windows PowerShell 5.1 里是 `Invoke-WebRequest` 的别名，要显式写 `curl.exe`。
+
+```powershell
+$port  = (Get-Content "$env:LOCALAPPDATA\Tauriisland\bridge.json" -Raw | ConvertFrom-Json).port
+$token = (Get-Content "$env:LOCALAPPDATA\Tauriisland\bridge-token.txt" -Raw).Trim()
+
+# 单引号包住 JSON，不要加反斜杠
+curl.exe -s -X POST "http://127.0.0.1:$port/tauriisland/notify" `
+  -H "Authorization: Bearer $token" `
+  -H "Content-Type: application/json" `
+  -d '{"title":"通知标题","body":"通知正文"}'
+```
+
+更省事的是直接用仓库脚本：它自己读端口/Token，并把请求体按 UTF-8 字节发送
+（避免 Windows PowerShell 5.1 把中文吞成 `?`）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 -Title "通知标题" -Body "通知正文"
 ```
 
 ## 安全说明

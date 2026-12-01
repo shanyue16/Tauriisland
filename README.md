@@ -205,7 +205,7 @@ powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
 
 三个接口：`POST /tauriisland/notify` 推送（`/v1/notifications` 保留为等价别名）、`DELETE /v1/notifications/{id}` 撤回、`GET /health` 探活。
 
-推送请求体可带可选字段 `system_notification`（布尔，默认 `false`）：不传或传 `false` 时只做岛内提醒，不进 Windows 通知中心；传 `true` 时直接弹系统通知，**不受设置里「通知 → 发送通知」总开关限制**（这是调用方显式点名要的系统通知，与全局开关不是一层语义）。
+推送请求体可带可选字段 `system_notification`（布尔，默认 `false`）：不传或传 `false` 时只做岛内提醒，不进 Windows 通知中心；传 `true` 时直接弹系统通知，**不受设置里「通知 → 发送通知」总开关限制**（这是调用方显式点名要的系统通知，与全局开关不是一层语义）。弹出去的那条 toast 不会再作为「Windows 通知」回流成列表里的第二条——本应用自己产生的系统通知一律跳过，只保留 HTTP 这一条。
 
 字段说明、`bridge.json` / `bridge-token.txt` 服务发现、**中文被编码成问号**的排查、幂等键与 TTL、安全限制（Host 校验 / 速率限制 / 请求体上限），以及 PowerShell / Python / curl 三份完整示例，都在 **[HTTP 回环桥接入](docs/http-bridge.md)**。
 

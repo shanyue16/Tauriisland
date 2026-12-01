@@ -37,6 +37,16 @@
   # Also show a Windows toast (not affected by the island's System notifications setting).
   powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
       -Title "Build finished" -SystemNotification
+
+.EXAMPLE
+  # Hand-written curl.exe equivalent (PowerShell). JSON goes inside SINGLE quotes
+  # with NO backslash escapes: -d '{\"title\":...}' is invalid JSON and the server
+  # answers "key must be a string". Use curl.exe, not curl (5.1 alias of Invoke-WebRequest).
+  $port  = (Get-Content "$env:LOCALAPPDATA\Tauriisland\bridge.json" -Raw | ConvertFrom-Json).port
+  $token = (Get-Content "$env:LOCALAPPDATA\Tauriisland\bridge-token.txt" -Raw).Trim()
+  curl.exe -s -X POST "http://127.0.0.1:$port/tauriisland/notify" `
+    -H "Authorization: Bearer $token" -H "Content-Type: application/json" `
+    -d '{"title":"Hello","body":"from curl"}'
 #>
 [CmdletBinding()]
 param(
