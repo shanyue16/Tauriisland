@@ -54,6 +54,19 @@ pub struct CreateNotificationRequest {
     /// 只走请求体，不接受 URL —— 岛不做任何网络抓取。
     #[serde(default)]
     pub icon: Option<String>,
+    /// 是否同时向 Windows 系统通知中心推送一条 toast（缺省 `true`）。
+    ///
+    /// 显式传 `false` 时只做岛内提醒（与「通知 → 发送通知」总开关同口径），
+    /// 适合高频脚本/构建日志这类只希望出现在岛里的通知。
+    /// 真正的发送由前端消费 `notifications://system-notify` 事件后调用
+    /// `send_notification`，因此仍受设置页总开关约束。
+    #[serde(default = "default_system_notification")]
+    pub system_notification: bool,
+}
+
+/// `system_notification` 的缺省值：老调用方不带这个字段时保持「同时推送系统通知」。
+fn default_system_notification() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -443,6 +456,21 @@ async fn create_notification(
     drop(inner);
 
     let _ = app.emit("notifications://incoming", &item);
+
+    // 系统通知（Windows toast）交给前端发：`send_notification` 命令在 Rust 侧，
+    // 但「通知 → 发送通知」总开关只存在于前端设置里，由前端消费事件时一并判断。
+    // 幂等覆盖（updated）不重复弹系统通知，避免同一 key 反复刷屏。
+    if req.system_notification {
+        let _ = app.emit(
+            "notifications://system-notify",
+            serde_json::json!({
+                "id": id,
+                "appName": item.app_name,
+                "title": item.title,
+                "body": item.body,
+            }),
+        );
+    }
 
     Ok((
         StatusCode::CREATED,
@@ -909,5 +937,22 @@ mod tests {
     fn icon_rejects_oversize() {
         let big = format!("data:image/png;base64,{}", "A".repeat(64_000));
         assert!(validate_icon(&big).is_err());
+    }
+
+    #[test]
+    fn system_notification_defaults_to_true() {
+        // 老调用方（不带这个字段）行为不变：仍会推送系统通知
+        let req: CreateNotificationRequest =
+            serde_json::from_str(r#"{"source":"test","app_name":"脚本","title":"hi"}"#).unwrap();
+        assert!(req.system_notification);
+    }
+
+    #[test]
+    fn system_notification_can_be_disabled() {
+        let req: CreateNotificationRequest = serde_json::from_str(
+            r#"{"source":"test","app_name":"脚本","title":"hi","system_notification":false}"#,
+        )
+        .unwrap();
+        assert!(!req.system_notification);
     }
 }

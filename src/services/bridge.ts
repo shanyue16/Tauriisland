@@ -2,6 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { NotificationItem, RawNotificationItem } from '../types/notification';
 import { fromRaw } from '../types/notification';
 import { useIncomingNotifications } from '../stores/incomingNotifications';
+import { sendNotification } from './notify';
 
 /**
  * 把桥事件 payload 规整成前端 `NotificationItem`。
@@ -47,8 +48,10 @@ function normalizeBridgeItem(raw: unknown): NotificationItem | null {
 /**
  * 监听 HTTP 回环桥事件，将外部推送的通知写入 incoming store
  *
- * 监听三个事件：
+ * 监听四个事件：
  * - `notifications://incoming`：新通知到达（返回新条目，供调用 showAlert）
+ * - `notifications://system-notify`：同一条新通知是否还要进 Windows 系统通知中心
+ *   （请求体 `system_notification: false` 时不发；发送本身仍受设置总开关约束）
  * - `notifications://updated`：幂等覆盖更新（不触发提醒）
  * - `notifications://withdrawn`：通知被撤回（DELETE 或 ttl 到期）
  *
@@ -75,6 +78,17 @@ export function listenBridge(onNew?: (item: NotificationItem) => void): () => vo
       const item = normalizeBridgeItem(event.payload);
       if (!item) return;
       useIncomingNotifications.getState().upsert(item);
+    })
+  );
+
+  // 系统通知：后端只负责说「这条要弹系统通知」，是否真的弹由这里决定 ——
+  // `sendNotification()` 内部会检查「通知 → 发送通知」总开关，关着就直接返回。
+  unlisteners.push(
+    listen<{ title?: unknown; body?: unknown }>('notifications://system-notify', (event) => {
+      const title = typeof event.payload?.title === 'string' ? event.payload.title : '';
+      if (!title.trim()) return;
+      const body = typeof event.payload?.body === 'string' ? event.payload.body : undefined;
+      void sendNotification({ title, body });
     })
   );
 

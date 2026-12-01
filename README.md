@@ -200,9 +200,12 @@ Token 首次启用时生成，之后**保存在 `bridge-token.txt`，重启应�
 # 前提：应用在运行，且设置里开过一次「启用 HTTP 回环桥」
 powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
     -AppName "构建机器人" -Title "构建完成" -Body "18 个测试通过，耗时 12 秒。"
+# 只留在岛内、不进 Windows 通知中心：加 -NoSystemNotification
 ```
 
 三个接口：`POST /tauriisland/notify` 推送（`/v1/notifications` 保留为等价别名）、`DELETE /v1/notifications/{id}` 撤回、`GET /health` 探活。
+
+推送请求体可带 `system_notification`（布尔，默认 `true`）：传 `false` 时这条通知只做岛内提醒，不再向 Windows 通知中心推送 toast；要真正弹出系统通知，还需打开设置里的「通知 → 发送通知」。
 
 字段说明、`bridge.json` / `bridge-token.txt` 服务发现、**中文被编码成问号**的排查、幂等键与 TTL、安全限制（Host 校验 / 速率限制 / 请求体上限），以及 PowerShell / Python / curl 三份完整示例，都在 **[HTTP 回环桥接入](docs/http-bridge.md)**。
 

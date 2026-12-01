@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Push one notification to the running Tauriisland island over the local HTTP bridge.
 
@@ -7,6 +7,10 @@
   while the bridge is running) and the token from %LOCALAPPDATA%\Tauriisland\
   bridge-token.txt (persisted across restarts; falls back to bridge.json for an
   older app build), then POSTs to /tauriisland/notify.
+
+  By default the pushed notification also goes to the Windows notification center
+  (request body system_notification = true; the island's "System notifications"
+  setting still has to be on). Pass -NoSystemNotification for island-only alerts.
 
   Encoding is the whole point of this script: Windows PowerShell 5.1 encodes a
   *string* HTTP body as ISO-8859-1, so every non-ASCII character is already turned
@@ -27,6 +31,11 @@
   # With an app icon: the image is sent as a data URL and drawn left of the accent bar.
   powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
       -AppName "Build bot" -Title "Build finished" -Icon .\assets\icon.png
+
+.EXAMPLE
+  # Island-only: skip the Windows notification center for this push.
+  powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
+      -Title "Build finished" -NoSystemNotification
 #>
 [CmdletBinding()]
 param(
@@ -52,6 +61,10 @@ param(
   # Optional icon image (.png / .jpg / .jpeg / .webp). Sent inline as a data URL,
   # because the island never fetches remote images. Keep it small (<= ~128x128).
   [string]$Icon = "",
+
+  # Island-only: do not push this notification to the Windows notification center
+  # (request body system_notification = false). The island alert is unaffected.
+  [switch]$NoSystemNotification,
 
   # Print the resolved endpoint and exit without sending anything.
   [switch]$DryRun
@@ -93,6 +106,7 @@ $payload = @{
   ttl      = $Ttl
 }
 if ($IdempotencyKey) { $payload["idempotency_key"] = $IdempotencyKey }
+if ($NoSystemNotification) { $payload["system_notification"] = $false }
 
 # Optional icon: read the file and inline it as a data URL. The bridge only accepts
 # data: URLs (it never fetches the network), so base64 is the only way in.

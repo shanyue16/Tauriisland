@@ -7,7 +7,7 @@ export const external: Dict = {
   "settings.external.bridgeTitle": "HTTP loopback bridge",
   "settings.external.bridgeLabel": "Enable",
   "settings.external.bridgeHint":
-    "When enabled, external apps can push notifications through the local HTTP API. To also show them in the system notification center, turn on System notifications.",
+    "When enabled, external apps can push notifications through the local HTTP API. Send system_notification: false to keep them inside the island; also turn on System notifications to show them in the Windows notification center.",
   "settings.external.bridgeEndpoint": "Endpoint",
   "settings.external.bridgeCopyEndpoint": "Copy endpoint",
   "settings.external.bridgeToken": "Token",

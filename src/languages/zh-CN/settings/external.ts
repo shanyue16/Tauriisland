@@ -7,7 +7,7 @@ export const external: Dict = {
   "settings.external.bridgeTitle": "HTTP 回环桥",
   "settings.external.bridgeLabel": "启用",
   "settings.external.bridgeHint":
-    "启用后外部应用可通过本地 HTTP 接口推送通知。需要将通知推送到系统通知时需打开系统通知",
+    "启用后外部应用可通过本地 HTTP 接口推送通知；请求体传 system_notification: false 可只留在岛内，需要系统通知时还要打开「通知 → 发送通知」",
   "settings.external.bridgeEndpoint": "接口地址",
   "settings.external.bridgeCopyEndpoint": "复制地址",
   "settings.external.bridgeToken": "Token",
