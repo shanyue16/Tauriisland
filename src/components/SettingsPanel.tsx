@@ -122,11 +122,25 @@ export default function SettingsPanel() {
         ))}
       </div>
 
-      {/* 右侧内容区：顶部横向选项栏（按当前页面分区自动生成）+ 滚动面板。
-          分区标题由 .settings-body h3 统一成「小标题 + 发丝线」，
-          各面板不必逐个改（未分层的 CSS 规则优先于 Tailwind 的 utilities 层）。 */}
+      {/* 右侧内容区：固定标题栏（第一行页面名称、第二行横向选项栏，都不随滚轮滚动）
+          + 独立滚动的正文区。选项栏按当前页面的分区块自动生成，见 SettingsSectionNav。 */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <SettingsSectionNav scroller={body} pageKey={active} />
+        <div
+          className="shrink-0"
+          style={{ borderBottom: "1px solid var(--border, rgba(0,0,0,0.08))" }}
+        >
+          <div
+            style={{
+              padding: "14px 20px 0",
+              fontSize: 15,
+              fontWeight: 600,
+              lineHeight: 1.2,
+            }}
+          >
+            {t(TABS.find((tab) => tab.key === active)?.labelKey ?? "")}
+          </div>
+          <SettingsSectionNav scroller={body} pageKey={active} />
+        </div>
         <div
           ref={setBody}
           className="flex-1 overflow-y-auto settings-body"

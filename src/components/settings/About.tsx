@@ -29,7 +29,7 @@ export default function About() {
 
   return (
     <div className="space-y-4">
-      <h3 className="text-[13px] font-semibold opacity-90">{t("settings.about.title")}</h3>
+      {/* 页名由设置窗口的固定标题栏给出 */}
 
       <div className="flex flex-col items-center py-4">
         <div

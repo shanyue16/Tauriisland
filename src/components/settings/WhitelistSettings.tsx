@@ -19,6 +19,7 @@ import {
   type StageStatus,
 } from "../../services/playbackSources/status";
 import { BTN_STYLE, FIELD_STYLE } from "./styles";
+import Section from "./Section";
 
 /**
  * 歌曲设置 - 白名单
@@ -167,15 +168,12 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
   const btnStyle = BTN_STYLE;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {section === "main" && (
         <>
-      <h3 className="text-[13px] font-semibold mb-3 opacity-90">{t("settings.music.title")}</h3>
-
       {/* ① 播放器白名单 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
-        <div className="flex items-center justify-between">
-          <span className="text-[12px] font-medium">{t("settings.music.whitelist")}</span>
+      <Section card label={t("settings.music.whitelist")}>
+        <div className="flex items-center justify-end">
           <span className="text-[11px] opacity-50">{t("common.countItems", { count: list.length })}</span>
         </div>
         <div className="text-[11px] opacity-55 leading-relaxed">
@@ -221,11 +219,10 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
             ))}
           </div>
         )}
-      </div>
+      </Section>
 
       {/* ② 添加播放器 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
-        <span className="text-[12px] font-medium">{t("settings.music.addTitle")}</span>
+      <Section card label={t("settings.music.addTitle")}>
         <div className="text-[11px] opacity-55 leading-relaxed">
           {t("settings.music.addHint")}
         </div>
@@ -259,11 +256,10 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
             {hint.text}
           </div>
         )}
-      </div>
+      </Section>
 
       {/* ③ 获取播放进程 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
-        <span className="text-[12px] font-medium">{t("settings.music.detectTitle")}</span>
+      <Section card label={t("settings.music.detectTitle")}>
         <div className="text-[11px] opacity-55 leading-relaxed">
           {t("settings.music.detectHint")}
         </div>
@@ -275,7 +271,7 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
         >
           {detecting ? t("common.reading") : t("settings.music.detect")}
         </button>
-      </div>
+      </Section>
 
         </>
       )}
@@ -283,9 +279,8 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
       {section === "interfaces" && (
         <>
       {/* ④ 本地歌词接口（默认 Folia 32109） */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
-        <div className="flex items-center justify-between">
-          <span className="text-[12px] font-medium">{t("settings.music.localLyric")}</span>
+      <Section card label={t("settings.music.localLyric")}>
+        <div className="flex items-center justify-end">
           <div
             className={`switch shrink-0${settings.localLyricEnabled ? " active" : ""}`}
             onClick={() => updateSettings({ localLyricEnabled: !settings.localLyricEnabled })}
@@ -381,12 +376,11 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
             <div className="opacity-45">{t("settings.music.notFetched")}</div>
           )}
         </div>
-      </div>
+      </Section>
 
       {/* ⑤ Now Playing（9863）—— 歌词 + 播放进度 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
-        <div className="flex items-center justify-between">
-          <span className="text-[12px] font-medium">{t("settings.music.nowPlaying")}</span>
+      <Section card label={t("settings.music.nowPlaying")}>
+        <div className="flex items-center justify-end">
           <div
             className={`switch shrink-0${settings.nowPlayingEnabled ? " active" : ""}`}
             onClick={() => updateSettings({ nowPlayingEnabled: !settings.nowPlayingEnabled })}
@@ -470,20 +464,31 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
             </div>
           )}
         </div>
-      </div>
+      </Section>
 
       {/* ⑥ Stage API（Folia 32107）—— 带控制能力的本地源 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+      <Section card label={t("settings.music.stage")}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-[12px] font-medium">{t("settings.music.stage")}</div>
-            <div className="text-[11px] opacity-55 leading-relaxed mt-0.5">
+            <div className="text-[11px] opacity-55 leading-relaxed">
               {t("settings.music.stageHint")}
             </div>
           </div>
           <div
             className={`switch shrink-0${settings.stageApiEnabled ? " active" : ""}`}
             onClick={() => updateSettings({ stageApiEnabled: !settings.stageApiEnabled })}
+          />
+        </div>
+
+        <div className="space-y-1">
+          <div className="text-[11px] opacity-80">{t("settings.music.endpoint")}</div>
+          <input
+            type="text"
+            value={settings.stageApiEndpoint}
+            onChange={(e) => updateSettings({ stageApiEndpoint: e.target.value })}
+            placeholder="http://127.0.0.1:32107"
+            className="w-full text-[12px] px-3 py-1.5 rounded-md outline-none"
+            style={FIELD_STYLE}
           />
         </div>
 
@@ -496,21 +501,6 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
             placeholder={t("settings.music.tokenPlaceholder")}
             className="w-full text-[12px] px-3 py-1.5 rounded-md outline-none"
             style={FIELD_STYLE}
-          />
-          <div className="text-[10px] opacity-45 leading-relaxed">
-            {t("settings.music.tokenHint")}
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[11px] opacity-80">{t("settings.music.endpoint")}</span>
-          <input
-            type="text"
-            value={settings.stageApiEndpoint}
-            onChange={(e) => updateSettings({ stageApiEndpoint: e.target.value })}
-            placeholder="http://127.0.0.1:32107"
-            className="text-[12px] px-2 py-1 rounded-md outline-none"
-            style={{ ...FIELD_STYLE, width: 210 }}
           />
         </div>
 
@@ -547,7 +537,7 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
             <div className="opacity-45">{t("settings.music.stageNotFetched")}</div>
           )}
         </div>
-      </div>
+      </Section>
         </>
       )}
     </div>

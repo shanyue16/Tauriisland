@@ -414,7 +414,7 @@ export default function NotificationSettings() {
 
   return (
     <div className="space-y-3">
-      <h3 className="text-[13px] font-semibold mb-3 opacity-90">{t("settings.notification.title")}</h3>
+      {/* 页名由设置窗口的固定标题栏给出，正文不再重复一遍 */}
 
       {/* ① 读取 */}
       <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>

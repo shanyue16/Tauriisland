@@ -441,14 +441,14 @@ export default function DeveloperSettings() {
 
   return (
     <div className="space-y-4">
-      <h3 className="text-[13px] font-semibold opacity-90">
-        {t("settings.developer.title")}
-      </h3>
-
       {/* ── 运行状态 ── */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
-          <span className="text-[12px] font-medium opacity-80">
+          <span
+            className="text-[12px] font-medium opacity-80"
+            data-settings-section
+            data-label={t("settings.developer.status")}
+          >
             {t("settings.developer.status")}
           </span>
           <button
@@ -615,7 +615,11 @@ export default function DeveloperSettings() {
 
       {/* ── 日志 ── */}
       <div className="space-y-1.5 pt-1">
-        <span className="text-[12px] font-medium opacity-80">
+        <span
+          className="text-[12px] font-medium opacity-80"
+          data-settings-section
+          data-label={t("settings.developer.log")}
+        >
           {t("settings.developer.log")}
         </span>
         <div className={box} style={surface}>
@@ -819,7 +823,11 @@ export default function DeveloperSettings() {
 
       {/* ── 内存监控 ── */}
       <div className="space-y-1.5 pt-1">
-        <span className="text-[12px] font-medium opacity-80">
+        <span
+          className="text-[12px] font-medium opacity-80"
+          data-settings-section
+          data-label={t("settings.developer.memory")}
+        >
           {t("settings.developer.memory")}
         </span>
         <div className="text-[10.5px] opacity-45">{t("settings.developer.memoryHint")}</div>

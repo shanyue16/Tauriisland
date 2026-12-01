@@ -15,7 +15,7 @@ export default function ContentSourceSettings() {
 
   return (
     <div className="space-y-3">
-      <h3 className="text-[13px] font-semibold mb-3 opacity-90">{t("settings.content.title")}</h3>
+      {/* 页名由设置窗口的固定标题栏给出 */}
 
       {/* 天气配置 */}
       <div

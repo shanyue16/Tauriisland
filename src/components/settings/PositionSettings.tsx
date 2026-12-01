@@ -3,12 +3,14 @@ import { useSettings } from "../../stores/settings";
 import { useI18n } from "../../i18n";
 import type { IslandStyle, HorizontalPosition } from "../../types";
 import { THEME_PRESETS } from "../../types";
+import Section from "./Section";
+import Toggle from "./Toggle";
 
 /**
  * 岛的位置 —— 从「外观」里单拎出来独立成一个侧边栏页。
  *
  * 这里放的都是"岛摆在桌面哪儿"的设定：形态（悬浮胶囊 / 贴边挂角）、水平基准位置，
- * 以及在基准之上的左右/上下微调。外观页保留与位置无关的项（主题、圆角、透明度、宽度）。
+ * 以及在基准之上的左右/上下微调；多显示器与 DPI 感知也归这里（它们决定屏幕映射）。
  *
  * ⚠️ 两个微调滑块**拖动期间只改本地草稿，松开才写进设置**：
  *    偏移一变就会触发岛的窗口位移动画（280ms 缓动 + 每帧一次 setPosition）。
@@ -71,12 +73,8 @@ export default function PositionSettings() {
   };
 
   return (
-    <div className="space-y-5">
-      <h3 className="text-[13px] font-semibold opacity-90">{t("settings.position.title")}</h3>
-
-      {/* 岛样式（形态） */}
-      <div>
-        <div className="text-[11px] opacity-60 mb-2">{t("settings.position.islandStyle")}</div>
+    <div className="space-y-6">
+      <Section label={t("settings.position.islandStyle")}>
         <div className="grid grid-cols-2 gap-2">
           {STYLES.map((s) => (
             <button
@@ -97,11 +95,9 @@ export default function PositionSettings() {
             </button>
           ))}
         </div>
-      </div>
+      </Section>
 
-      {/* 水平基准位置 */}
-      <div>
-        <div className="text-[11px] opacity-60 mb-2">{t("settings.position.horizontal")}</div>
+      <Section label={t("settings.position.horizontal")}>
         <div className="flex gap-1">
           {POSITIONS.map((p) => (
             <button
@@ -120,74 +116,92 @@ export default function PositionSettings() {
             </button>
           ))}
         </div>
-      </div>
+      </Section>
 
-      {/* 水平微调 */}
-      <div>
-        <div className="flex justify-between text-[11px] mb-1.5">
-          <span className="opacity-60">{t("settings.position.offsetX")}</span>
-          <span className="tabular-nums">
-            {shownX > 0 ? `+${shownX}` : shownX}px
-          </span>
-        </div>
-        <input
-          type="range"
-          min={-200}
-          max={200}
-          step={1}
-          value={shownX}
-          onChange={(e) => setDraftX(Number(e.target.value))}
-          {...holdProps}
-        />
-        <div className="flex justify-between text-[10px] mt-0.5 opacity-40">
-          <span>{t("settings.position.offsetXMin")}</span>
-          <span>{t("settings.position.offsetXMax")}</span>
-        </div>
-      </div>
-
-      {/* 垂直微调 */}
-      <div>
-        <div className="flex justify-between text-[11px] mb-1.5">
-          <span className="opacity-60">{t("settings.position.offsetY")}</span>
-          <span className="tabular-nums">{shownY}px</span>
-        </div>
-        <input
-          type="range"
-          min={0}
-          max={200}
-          step={1}
-          value={shownY}
-          disabled={docked}
-          onChange={(e) => setDraftY(Number(e.target.value))}
-          {...holdProps}
-          style={docked ? { opacity: 0.35 } : undefined}
-        />
-        {docked ? (
-          <div className="text-[10px] mt-1" style={{ opacity: 0.55 }}>
-            {t("settings.position.dockedHint")}
+      <Section label={t("settings.position.sectionOffset")}>
+        {/* 水平微调 */}
+        <div>
+          <div className="flex justify-between text-[11px] mb-1.5">
+            <span className="opacity-60">{t("settings.position.offsetX")}</span>
+            <span className="tabular-nums">
+              {shownX > 0 ? `+${shownX}` : shownX}px
+            </span>
           </div>
-        ) : (
+          <input
+            type="range"
+            min={-200}
+            max={200}
+            step={1}
+            value={shownX}
+            onChange={(e) => setDraftX(Number(e.target.value))}
+            {...holdProps}
+          />
           <div className="flex justify-between text-[10px] mt-0.5 opacity-40">
-            <span>{t("settings.position.offsetYMin")}</span>
-            <span>{t("settings.position.offsetYMax")}</span>
+            <span>{t("settings.position.offsetXMin")}</span>
+            <span>{t("settings.position.offsetXMax")}</span>
           </div>
-        )}
-      </div>
+        </div>
 
-      <div>
-        <button
-          onClick={resetOffsets}
-          className="px-3 py-1.5 rounded-md text-[11px]"
-          style={{
-            background: "var(--surface-1)",
-            border: `1px solid ${theme.border}`,
-            color: theme.text,
-            cursor: "pointer",
-          }}
-        >
-          {t("settings.position.reset")}
-        </button>
-      </div>
+        {/* 垂直微调 */}
+        <div>
+          <div className="flex justify-between text-[11px] mb-1.5">
+            <span className="opacity-60">{t("settings.position.offsetY")}</span>
+            <span className="tabular-nums">{shownY}px</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={200}
+            step={1}
+            value={shownY}
+            disabled={docked}
+            onChange={(e) => setDraftY(Number(e.target.value))}
+            {...holdProps}
+            style={docked ? { opacity: 0.35 } : undefined}
+          />
+          {docked ? (
+            <div className="text-[10px] mt-1" style={{ opacity: 0.55 }}>
+              {t("settings.position.dockedHint")}
+            </div>
+          ) : (
+            <div className="flex justify-between text-[10px] mt-0.5 opacity-40">
+              <span>{t("settings.position.offsetYMin")}</span>
+              <span>{t("settings.position.offsetYMax")}</span>
+            </div>
+          )}
+        </div>
+
+        <div>
+          <button
+            onClick={resetOffsets}
+            className="px-3 py-1.5 rounded-md text-[11px]"
+            style={{
+              background: "var(--surface-1)",
+              border: `1px solid ${theme.border}`,
+              color: theme.text,
+              cursor: "pointer",
+            }}
+          >
+            {t("settings.position.reset")}
+          </button>
+        </div>
+      </Section>
+
+      {/* 多显示器与 DPI 感知：原「显示器」页并入本页，不单独起分区块（因此不生成 tab） */}
+      <Section>
+        <Toggle
+          dense
+          label={t("settings.monitor.multi")}
+          value={settings.multiMonitor}
+          onChange={(v) => updateSettings({ multiMonitor: v })}
+        />
+        <Toggle
+          dense
+          label={t("settings.monitor.dpi")}
+          value={settings.dpiAware}
+          onChange={(v) => updateSettings({ dpiAware: v })}
+        />
+      </Section>
     </div>
   );
 }

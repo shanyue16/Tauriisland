@@ -13,7 +13,7 @@ export default function ExperimentalSettings() {
 
   return (
     <div className="space-y-5">
-      <h3 className="text-[13px] font-semibold opacity-90">{t("settings.experimental.title")}</h3>
+      {/* 页名由设置窗口的固定标题栏给出 */}
       <div className="text-[11px] opacity-55 leading-relaxed">
         {t("settings.experimental.hint")}
       </div>

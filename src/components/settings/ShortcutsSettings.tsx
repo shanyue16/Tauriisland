@@ -133,7 +133,7 @@ export default function ShortcutsSettings() {
 
   return (
     <div className="space-y-5">
-      <h3 className="text-[13px] font-semibold opacity-90">{t("settings.shortcuts.title")}</h3>
+      {/* 页名由设置窗口的固定标题栏给出 */}
 
       <input
         type="search"

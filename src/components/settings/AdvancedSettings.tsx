@@ -8,7 +8,7 @@ export default function AdvancedSettings() {
 
   return (
     <div className="space-y-5">
-      <h3 className="text-[13px] font-semibold opacity-90">{t("settings.advanced.title")}</h3>
+      {/* 页名由设置窗口的固定标题栏给出 */}
 
       <Toggle
         label={t("settings.advanced.autoStart")}

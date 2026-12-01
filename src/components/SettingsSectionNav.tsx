@@ -3,11 +3,12 @@ import { useEffect, useRef, useState } from "react";
 type Item = { id: string; label: string };
 
 /**
- * 内容区顶部的横向选项栏。
+ * 内容区第二行的横向选项栏（第一行是页面名称，见 SettingsPanel）。
  *
- * 分区表不是手写的：直接从当前页面的分区标题（h3）生成，因此任何页面加一个
- * 小节标题就自动多一个选项，不用维护第二份清单。点击滚动到对应分区，
- * 滚动时按「最后一个越过顶部的标题」高亮。
+ * 选项表不是手写的：直接扫描当前页面里的分区块 —— 显式的 `<Section>`
+ * （`[data-settings-section]`）以及历史页面里已经在用的 `<h3>` 小节标题。
+ * 因此任何页面把一个 `<div>` 区块换成 `<Section label={…}>` 就自动多一个选项，
+ * 不用维护第二份清单。点击滚动到对应分区，滚动时按「最后一个越过顶部的分区」高亮。
  */
 export default function SettingsSectionNav({
   scroller,
@@ -32,17 +33,21 @@ export default function SettingsSectionNav({
     const collect = () => {
       frame = 0;
       if (cancelled) return;
-      const heads = Array.from(scroller.querySelectorAll<HTMLElement>("h3"));
+      const blocks = Array.from(
+        scroller.querySelectorAll<HTMLElement>("h3, [data-settings-section]"),
+      );
       const seen = new Set<string>();
       const next: Item[] = [];
-      heads.forEach((el, index) => {
-        const label = (el.textContent ?? "").trim();
+      blocks.forEach((el, index) => {
+        // 分区块优先用它声明的 label；h3 用可见文本
+        const declared = el.dataset.label?.trim() ?? "";
+        const label = declared || (el.tagName === "H3" ? (el.textContent ?? "").trim() : "");
         if (!label) return;
         if (!el.id) el.id = `settings-sec-${pageKey}-${index}`;
         if (seen.has(el.id)) return;
         seen.add(el.id);
-        // 点标题跳到分区时给吸顶选项栏留出空间
-        el.style.scrollMarginTop = "8px";
+        // 跳转时给顶部的固定标题栏留出空间
+        el.style.scrollMarginTop = "4px";
         next.push({ id: el.id, label });
       });
       setItems(next);
@@ -62,11 +67,13 @@ export default function SettingsSectionNav({
 
     const onScroll = () => {
       if (cancelled) return;
-      const top = scroller.getBoundingClientRect().top + 40;
+      const top = scroller.getBoundingClientRect().top + 24;
       let current = "";
-      for (const item of Array.from(scroller.querySelectorAll<HTMLElement>("h3"))) {
-        if (!item.id) continue;
-        if (item.getBoundingClientRect().top <= top) current = item.id;
+      for (const el of Array.from(
+        scroller.querySelectorAll<HTMLElement>("h3, [data-settings-section]"),
+      )) {
+        if (!el.id) continue;
+        if (el.getBoundingClientRect().top <= top) current = el.id;
         else break;
       }
       if (current && current !== activeRef.current) setActiveId(current);
@@ -86,10 +93,7 @@ export default function SettingsSectionNav({
   return (
     <div
       className="flex items-center gap-1 overflow-x-auto shrink-0"
-      style={{
-        padding: "8px 20px 6px",
-        borderBottom: "1px solid var(--border, rgba(0,0,0,0.08))",
-      }}
+      style={{ padding: "4px 20px 8px" }}
     >
       {items.map((item) => (
         <button
@@ -97,7 +101,9 @@ export default function SettingsSectionNav({
           type="button"
           className={`settings-nav-tab${activeId === item.id ? " active" : ""}`}
           onClick={() => {
-            const el = scroller?.querySelector<HTMLElement>(`#${CSS.escape(item.id)}`);
+            const el = scroller?.querySelector<HTMLElement>(
+              `#${CSS.escape(item.id)}`,
+            );
             if (!el) return;
             el.scrollIntoView({ block: "start", behavior: "smooth" });
             setActiveId(item.id);
