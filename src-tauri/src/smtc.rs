@@ -521,7 +521,23 @@ fn enumerate_sessions(
     all
 }
 
-/// 采集用选取：current（有标题/歌手）→ 正在播放 → 有标题 → 有歌手 → 第一个。
+/// 会话的应用标识是否命中白名单（大小写不敏感的子串包含，与前端同口径）。
+fn app_matches_whitelist(app_id: &str, whitelist: &[String]) -> bool {
+    if app_id.is_empty() || whitelist.is_empty() {
+        return false;
+    }
+    let app = app_id.to_lowercase();
+    whitelist.iter().any(|entry| {
+        let needle = entry.trim().to_lowercase();
+        !needle.is_empty() && app.contains(&needle)
+    })
+}
+
+/// 采集用选取：白名单会话优先 → current（有标题/歌手）→ 正在播放 → 有标题 → 有歌手 → 第一个。
+///
+/// 白名单非空时**只在白名单会话里挑**（`current` 属于白名单时与旧逻辑等价）。
+/// 这样浏览器（不在白名单）抢走系统 current session 时，音乐播放器的会话仍会被选中，
+/// 音乐页不会因为「当前是浏览器视频」而显示无音乐。
 ///
 /// 返回值里带着**已经读到的 properties**，调用方直接复用，不要再读第二次：
 /// 每个会话每拍只发一次 `TryGetMediaPropertiesAsync`。重复发会让不回应的请求在
@@ -530,6 +546,7 @@ fn enumerate_sessions(
 fn select_session(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
     diag: &mut Vec<String>,
+    whitelist: &[String],
 ) -> Option<(
     GlobalSystemMediaTransportControlsSession,
     Option<GlobalSystemMediaTransportControlsSessionMediaProperties>,
@@ -537,6 +554,70 @@ fn select_session(
     let current = manager.GetCurrentSession().ok();
     let all = enumerate_sessions(manager, diag);
 
+    // ── 白名单优先 ────────────────────────────────────────
+    // 注意这里**不先读 current 的属性**：多数情况下 current 就是那个白名单外的
+    // 浏览器，读它等于白花这一拍唯一的一次属性请求。
+    let matched: Vec<(usize, &GlobalSystemMediaTransportControlsSession)> = if whitelist.is_empty() {
+        Vec::new()
+    } else {
+        all.iter()
+            .enumerate()
+            .filter(|(_, s)| app_matches_whitelist(&session_app_id(s), whitelist))
+            .collect()
+    };
+
+    if !matched.is_empty() {
+        diag.push(format!(
+            "whitelist={} matched={}",
+            whitelist.len(),
+            matched.len()
+        ));
+
+        // 1) 正在播放的白名单会话：不读属性，属性留给采集主函数只读一次
+        for (i, s) in &matched {
+            if session_is_playing(s) {
+                diag.push(format!("picked #{} via=whitelist_playing", i));
+                return Some(((*s).clone(), None));
+            }
+        }
+
+        // 2) 都不在播放 → 最多探测 2 个白名单会话，找有标题/歌手的（暂停中的也要显示）
+        let mut first_with_artist: Option<(
+            GlobalSystemMediaTransportControlsSession,
+            Option<GlobalSystemMediaTransportControlsSessionMediaProperties>,
+            usize,
+        )> = None;
+        for (i, s) in matched.iter().take(2) {
+            let props = read_media_props(s, 300);
+            let (t, a, img) = summarize_props(&props);
+            diag.push(format!(
+                "#{}({})|t={}|a={}|img={}",
+                i,
+                session_app_id(s),
+                t.as_deref().unwrap_or("-"),
+                a.as_deref().unwrap_or("-"),
+                if img { 1 } else { 0 }
+            ));
+            if t.is_some() {
+                diag.push(format!("picked #{} via=whitelist_title", i));
+                return Some(((*s).clone(), props));
+            }
+            if a.is_some() && first_with_artist.is_none() {
+                first_with_artist = Some(((*s).clone(), props, *i));
+            }
+        }
+        if let Some((session, props, i)) = first_with_artist {
+            diag.push(format!("picked #{} via=whitelist_artist", i));
+            return Some((session, props));
+        }
+
+        // 3) 白名单会话存在但读不到属性：仍用它（前端按白名单放行）
+        let (i, s) = matched[0];
+        diag.push(format!("picked #{} via=whitelist_first", i));
+        return Some((s.clone(), None));
+    }
+
+    // ── 旧逻辑：白名单为空，或本拍没有任何白名单会话 ──────
     if let Some(cur) = current.as_ref() {
         // 350 ms：这个等待直接叠在每拍的延迟上（前端 500 ms 一拉）。
         // 原来 800 ms 意味着一次不回应就吃掉近两拍，切歌/暂停看起来「慢半秒以上」。
@@ -604,10 +685,34 @@ fn select_session(
     Some((all[0].clone(), None))
 }
 
-/// 播放控制 / seek 用：current → 正在播放 → 第一个（不做属性探测，保持快速）
+/// 播放控制 / seek 用：白名单会话优先 → current → 正在播放 → 第一个（不做属性探测，保持快速）
 fn select_session_for_control(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
+    whitelist: &[String],
 ) -> Option<GlobalSystemMediaTransportControlsSession> {
+    // 控制必须跟着「页面上显示的那首」走，否则会出现「显示酷狗、按暂停却暂停了浏览器」。
+    if !whitelist.is_empty() {
+        if let Ok(list) = manager.GetSessions() {
+            let n = list.Size().unwrap_or(0);
+            let mut first: Option<GlobalSystemMediaTransportControlsSession> = None;
+            for i in 0..n {
+                if let Ok(s) = list.GetAt(i) {
+                    if !app_matches_whitelist(&session_app_id(&s), whitelist) {
+                        continue;
+                    }
+                    if session_is_playing(&s) {
+                        return Some(s);
+                    }
+                    if first.is_none() {
+                        first = Some(s);
+                    }
+                }
+            }
+            if let Some(s) = first {
+                return Some(s);
+            }
+        }
+    }
     if let Ok(cur) = manager.GetCurrentSession() {
         return Some(cur);
     }
@@ -643,7 +748,7 @@ fn truncate_diag(parts: &[String]) -> String {
 
 // ============ 采集主函数 ============
 
-pub fn get_music_info_blocking() -> Result<MusicInfo, String> {
+pub fn get_music_info_blocking(whitelist: &[String]) -> Result<MusicInfo, String> {
     com_init_current_thread();
 
     let mut info = MusicInfo {
@@ -677,7 +782,7 @@ pub fn get_music_info_blocking() -> Result<MusicInfo, String> {
     // current 快路径优先；current 缺失或标题/歌手皆空时全量枚举挑选
     // （网易云 cloudmusic.exe 的会话不是系统 "current session"）
     let mut diag_parts: Vec<String> = Vec::new();
-    let picked = select_session(&manager, &mut diag_parts);
+    let picked = select_session(&manager, &mut diag_parts, whitelist);
     info.sessions_diag = Some(truncate_diag(&diag_parts));
 
     let Some((session, preloaded_props)) = picked else {
@@ -912,13 +1017,14 @@ pub fn get_music_info_blocking() -> Result<MusicInfo, String> {
 
 // ============ 播放控制 ============
 
-pub fn control_music_blocking(action: &str) -> Result<(), String> {
+pub fn control_music_blocking(action: &str, whitelist: &[String]) -> Result<(), String> {
     com_init_current_thread();
 
     let manager = acquire_manager()?;
 
-    // current 缺失时也走枚举兜底（网易云等）
-    let session = select_session_for_control(&manager)
+    // current 缺失时也走枚举兜底（网易云等）；白名单非空时优先白名单会话，
+    // 保证「岛里显示的是酷狗、暂停键暂停的也是酷狗」。
+    let session = select_session_for_control(&manager, whitelist)
         .ok_or_else(|| "no active session".to_string())?;
 
     let result_op = match action {
@@ -945,13 +1051,13 @@ pub fn control_music_blocking(action: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn seek_music_blocking(position_sec: f64) -> Result<(), String> {
+fn seek_music_blocking(position_sec: f64, whitelist: &[String]) -> Result<(), String> {
     com_init_current_thread();
 
     let manager = acquire_manager()?;
 
     // current 缺失时也走枚举兜底（网易云等）
-    let session = select_session_for_control(&manager)
+    let session = select_session_for_control(&manager, whitelist)
         .ok_or_else(|| "no active session".to_string())?;
 
     let ticks = (position_sec * 10_000_000.0) as i64;
@@ -966,9 +1072,9 @@ fn seek_music_blocking(position_sec: f64) -> Result<(), String> {
 // WinRT 调用都必须跑在这条带消息泵的常驻 STA 线程上（eIsland 的 C# 同款架构）。
 
 enum Job {
-    Get(Sender<Result<MusicInfo, String>>),
-    Control(String, Sender<Result<(), String>>),
-    Seek(f64, Sender<Result<(), String>>),
+    Get(Vec<String>, Sender<Result<MusicInfo, String>>),
+    Control(String, Vec<String>, Sender<Result<(), String>>),
+    Seek(f64, Vec<String>, Sender<Result<(), String>>),
 }
 
 static WORKER_TX: OnceLock<Sender<Job>> = OnceLock::new();
@@ -989,14 +1095,14 @@ fn sta_thread_main(rx: Receiver<Job>) {
     loop {
         pump_messages();
         match rx.recv_timeout(Duration::from_millis(5)) {
-            Ok(Job::Get(reply)) => {
-                let _ = reply.send(get_music_info_blocking());
+            Ok(Job::Get(whitelist, reply)) => {
+                let _ = reply.send(get_music_info_blocking(&whitelist));
             }
-            Ok(Job::Control(action, reply)) => {
-                let _ = reply.send(control_music_blocking(&action));
+            Ok(Job::Control(action, whitelist, reply)) => {
+                let _ = reply.send(control_music_blocking(&action, &whitelist));
             }
-            Ok(Job::Seek(pos, reply)) => {
-                let _ = reply.send(seek_music_blocking(pos));
+            Ok(Job::Seek(pos, whitelist, reply)) => {
+                let _ = reply.send(seek_music_blocking(pos, &whitelist));
             }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
@@ -1020,24 +1126,28 @@ fn send_job<T: Send + 'static>(
 
 // ============ 公共 API ============
 
-pub async fn get_music_info() -> Result<MusicInfo, String> {
+pub async fn get_music_info(whitelist: Vec<String>) -> Result<MusicInfo, String> {
     let (tx, rx) = channel::<Result<MusicInfo, String>>();
-    tauri::async_runtime::spawn_blocking(move || send_job(Job::Get(tx), rx, "get_music"))
-        .await
-        .map_err(|e| format!("spawn_blocking: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || {
+        send_job(Job::Get(whitelist, tx), rx, "get_music")
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking: {}", e))?
 }
 
-pub async fn control_music(action: String) -> Result<(), String> {
+pub async fn control_music(action: String, whitelist: Vec<String>) -> Result<(), String> {
     let (tx, rx) = channel::<Result<(), String>>();
-    tauri::async_runtime::spawn_blocking(move || send_job(Job::Control(action, tx), rx, "control"))
-        .await
-        .map_err(|e| format!("spawn_blocking: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || {
+        send_job(Job::Control(action, whitelist, tx), rx, "control")
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking: {}", e))?
 }
 
 /// sync 版本供 lib.rs 在 spawn_blocking 中调用
-pub fn seek_music(position: f64) -> Result<(), String> {
+pub fn seek_music(position: f64, whitelist: Vec<String>) -> Result<(), String> {
     let (tx, rx) = channel::<Result<(), String>>();
-    send_job(Job::Seek(position, tx), rx, "seek")
+    send_job(Job::Seek(position, whitelist, tx), rx, "seek")
 }
 
 // ============ helpers ============
@@ -1057,10 +1167,28 @@ mod tests {
     #[test]
     fn smoke_get_music_info() {
         let (tx, rx) = channel::<Result<MusicInfo, String>>();
-        let info = send_job(Job::Get(tx), rx, "smoke").expect("get_music_info_blocking failed");
+        let info = send_job(Job::Get(Vec::new(), tx), rx, "smoke").expect("get_music_info_blocking failed");
         let json = serde_json::to_string_pretty(&info).unwrap();
         println!("=== SMTC snapshot ===\n{}", json);
         // 不做硬断言 — 此测试用于真机诊断；无会话时 active=false 也算通过
+    }
+
+    /// 白名单匹配：大小写不敏感子串，空项/空白名单一律不命中。
+    #[test]
+    fn whitelist_matching_is_case_insensitive_substring() {
+        let wl = vec![
+            "kugou".to_string(),
+            "QQMusic.exe".to_string(),
+            " Folia ".to_string(),
+        ];
+        assert!(app_matches_whitelist("KugouMusic.exe", &wl));
+        assert!(app_matches_whitelist("qqmusic.exe", &wl));
+        assert!(app_matches_whitelist("top.izuna.foliamajor_xxx!App", &wl));
+        assert!(!app_matches_whitelist("chrome.exe", &wl));
+        assert!(!app_matches_whitelist("", &wl));
+        assert!(!app_matches_whitelist("kugou", &[]));
+        let blanks = vec!["  ".to_string()];
+        assert!(!app_matches_whitelist("kugou", &blanks));
     }
 
     /// 诊断探针：打印 CoInitializeEx 结果并逐秒观察 RequestAsync 状态，最长 20s。

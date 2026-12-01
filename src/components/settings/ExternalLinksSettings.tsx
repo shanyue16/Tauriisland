@@ -1,11 +1,12 @@
 import { useI18n } from "../../i18n";
 import { MusicInterfacesSettings } from "./WhitelistSettings";
+import HttpBridgeCard from "./HttpBridgeCard";
 
 /**
  * 外部链接页
  *
- * 把原先散落在「歌曲」「通知」里的外部接口集中到一处：歌词接口、Now Playing、
- * Stage API（来自 WhitelistSettings）以及 HTTP 回环桥（见 BridgeSection）。
+ * 把原先散落在「歌曲」「通知」里的外部接口集中到一处：HTTP 回环桥（HttpBridgeCard）、
+ * 歌词接口、Now Playing、Stage API（来自 WhitelistSettings）。
  */
 export default function ExternalLinksSettings() {
   const { t } = useI18n();
@@ -17,6 +18,7 @@ export default function ExternalLinksSettings() {
         {t("settings.external.hint")}
       </div>
 
+      <HttpBridgeCard />
       <MusicInterfacesSettings />
     </div>
   );

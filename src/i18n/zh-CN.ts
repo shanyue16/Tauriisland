@@ -264,16 +264,7 @@ export const zhCN: Dict = {
   "settings.notification.sound.clock-electronic": "闹铃·电子",
   "settings.notification.sound.clock-watch": "闹铃·表",
 
-  // HTTP 回环桥
-  "settings.notification.httpBridgeTitle": "本地通知接口",
-  "settings.notification.httpBridgeLabel": "启用 HTTP 回环桥",
-  "settings.notification.httpBridgeHint": "启用后外部应用可通过本地 HTTP 接口推送通知。端口固定为 {port}，token 每次启动轮换",
-  "settings.notification.httpBridgePort": "端口",
-  "settings.notification.httpBridgeEndpoint": "接口地址",
-  "settings.notification.httpBridgeCopyToken": "复制 Token",
-  "settings.notification.httpBridgeCopied": "已复制",
-  "settings.notification.httpBridgeNoToken": "未启动",
-  "settings.notification.httpBridgeRunning": "运行中，当前 {count} 条通知",
+  // HTTP 回环桥（已搬到「外部链接」页，文案见 settings.external.bridge*）
   "settings.notification.chatTitle": "聊天应用",
   "settings.notification.chatFeishu": "飞书消息",
   "settings.notification.chatFeishuHint":
@@ -389,6 +380,22 @@ export const zhCN: Dict = {
   "settings.about.title": "关于",
   "settings.external.title": "外部链接",
   "settings.external.hint": "这些接口由本机的第三方程序提供，地址与超时按自己的环境调整",
+  // HTTP 回环桥（2026-12 从通知页搬来）
+  "settings.external.bridgeTitle": "HTTP 回环桥",
+  "settings.external.bridgeLabel": "启用",
+  "settings.external.bridgeHint":
+    "启用后外部应用可通过本地 HTTP 接口推送通知。需要将通知推送到系统通知时需打开系统通知",
+  "settings.external.bridgeEndpoint": "接口地址",
+  "settings.external.bridgeCopyEndpoint": "复制地址",
+  "settings.external.bridgeToken": "Token",
+  "settings.external.bridgeCopyToken": "复制 Token",
+  "settings.external.bridgeRegenerate": "重新生成",
+  "settings.external.bridgeRegenerateConfirm":
+    "重新生成后旧 Token 立即失效，已配置好的外部程序需要改用新 Token。继续？",
+  "settings.external.bridgeRegenerated": "已重新生成",
+  "settings.external.bridgeCopied": "已复制",
+  "settings.external.bridgeNoToken": "未启动",
+  "settings.external.bridgeRunning": "运行中，当前 {count} 条通知",
   "settings.experimental.title": "实验性",
   "settings.experimental.hint": "默认关闭的功能，稳定之后会转正",
   "settings.about.subtitle": "Windows 灵动岛",

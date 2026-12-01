@@ -27,6 +27,11 @@ pub struct BridgeStatus {
     pub running: bool,
     pub port: u16,
     pub endpoint: String,
+    /// 完整 token。
+    ///
+    /// 只经本地 IPC 返回给设置页做掩码展示；不写日志。启动时**不再轮换**，
+    /// 由 `%LOCALAPPDATA%\Tauriisland\bridge-token.txt` 持久化（见 `load_or_create_token`）。
+    pub token: String,
     pub item_count: usize,
 }
 
@@ -500,7 +505,68 @@ fn bridge_json_path() -> Option<std::path::PathBuf> {
         .map(|d| std::path::Path::new(&d).join("Tauriisland").join("bridge.json"))
 }
 
-#[derive(Serialize)]
+/// token 单独存一个文件：`shutdown()` 会删 `bridge.json`（关桥 = 不再对外公布端口），
+/// 但 token 必须活过重启 —— 否则「启动应用不刷新 Token」这条永远做不到。
+fn bridge_token_path() -> Option<std::path::PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|d| std::path::Path::new(&d).join("Tauriisland").join("bridge-token.txt"))
+}
+
+fn valid_token(value: &str) -> Option<String> {
+    let token = value.trim();
+    if (8..=128).contains(&token.len()) && !token.chars().any(|c| c.is_whitespace()) {
+        Some(token.to_string())
+    } else {
+        None
+    }
+}
+
+fn read_token_file() -> Option<String> {
+    let path = bridge_token_path()?;
+    valid_token(&std::fs::read_to_string(path).ok()?)
+}
+
+fn save_token_file(token: &str) -> Result<(), String> {
+    let path = bridge_token_path().ok_or("LOCALAPPDATA 未设置")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
+    }
+    let tmp = path.with_extension("txt.tmp");
+    std::fs::write(&tmp, token.as_bytes()).map_err(|e| format!("写临时文件失败: {}", e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("rename 失败: {}", e))?;
+    Ok(())
+}
+
+/// 老版本只把 token 写在 `bridge.json` 里。升级后第一次启动读它兜底，
+/// 之后一律以 `bridge-token.txt` 为准。
+fn read_token_from_bridge_json() -> Option<String> {
+    let raw = std::fs::read_to_string(bridge_json_path()?).ok()?;
+    let parsed: BridgeJson = serde_json::from_str(&raw).ok()?;
+    if parsed.version != 1 {
+        return None;
+    }
+    valid_token(&parsed.token)
+}
+
+/// 读已保存的 token；没有才生成一次并落盘。
+///
+/// 这是「启动应用不刷新 Token」的实现：只有第一次运行（或文件被删）才会生成新值。
+fn load_or_create_token() -> Result<String, String> {
+    if let Some(token) = read_token_file() {
+        return Ok(token);
+    }
+    if let Some(token) = read_token_from_bridge_json() {
+        // 顺手迁移到新文件，避免下次还要读旧结构
+        let _ = save_token_file(&token);
+        return Ok(token);
+    }
+    let token = Uuid::new_v4().to_string();
+    save_token_file(&token)?;
+    Ok(token)
+}
+
+#[derive(Serialize, Deserialize)]
 struct BridgeJson {
     version: u8,
     port: u16,
@@ -572,7 +638,8 @@ pub async fn set_http_bridge(
     let listener = tokio::net::TcpListener::from_std(std_listener)
         .map_err(|e| format!("into tokio listener: {}", e))?;
 
-    let token = Uuid::new_v4().to_string();
+    // 不再每次启动都换：读 `bridge-token.txt`，没有才生成。
+    let token = load_or_create_token()?;
 
     write_bridge_json(actual_port, &token)?;
 
@@ -589,6 +656,9 @@ pub async fn set_http_bridge(
     let protected = Router::new()
         .route("/v1/notifications", post(create_notification))
         .route("/v1/notifications", get(list_notifications))
+        // 外部链接页展示的正式入口。`/v1/notifications` 保留（已有脚本在用），
+        // 两条路径等价，都指向同一个 `create_notification`。
+        .route("/tauriisland/notify", post(create_notification))
         // axum 0.7 的路径参数语法是 `:id`（0.8 才改成 `{id}`）。
         // 写成 `{id}` 只会被当成字面量段，DELETE 永远 404。
         .route("/v1/notifications/:id", delete(delete_notification))
@@ -655,6 +725,7 @@ pub async fn shutdown() -> Result<(), String> {
     if let Some(tx) = tx {
         let _ = tx.send(true);
     }
+    // 只删端口发现文件；`bridge-token.txt` 必须留着，否则下次启动 token 就轮换了
     remove_bridge_json();
     {
         let mut inner = INNER.lock().unwrap();
@@ -664,6 +735,38 @@ pub async fn shutdown() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// 重新生成 token：只更新内存里的 `INNER.token` + 落盘，**不重启监听**。
+///
+/// 为什么不能重启：桥接通知只活在 `BridgeInner` 里，重启会把内存里所有桥接通知清空
+/// （见 `set_http_bridge` 的幂等注释）。token 是每次请求从 `INNER` 现读的，
+/// 改完立刻生效：旧 token 下一次请求就 401，新 token 马上可用。
+pub fn regenerate_token() -> Result<BridgeStatus, String> {
+    let running = {
+        let rt = RUNTIME.lock().unwrap();
+        rt.running
+    };
+    if !running {
+        return Err("HTTP 回环桥未启动".into());
+    }
+
+    let token = Uuid::new_v4().to_string();
+    save_token_file(&token)?;
+
+    let port = {
+        let rt = RUNTIME.lock().unwrap();
+        rt.port
+    };
+    {
+        let mut inner = INNER.lock().unwrap_or_else(|e| e.into_inner());
+        inner.token = token.clone();
+    }
+    // bridge.json 是给外部程序发现端口用的副本；写失败不影响本次轮换。
+    let _ = write_bridge_json(port, &token);
+
+    Ok(status())
+}
+
 pub fn status() -> BridgeStatus {
     let rt = RUNTIME.lock().unwrap();
     let inner = INNER.lock().unwrap();
@@ -672,6 +775,11 @@ pub fn status() -> BridgeStatus {
         port: rt.port,
         endpoint: if rt.running {
             format!("http://127.0.0.1:{}", rt.port)
+        } else {
+            String::new()
+        },
+        token: if rt.running {
+            inner.token.clone()
         } else {
             String::new()
         },
@@ -781,6 +889,20 @@ mod tests {
     fn icon_rejects_broken_base64() {
         assert!(validate_icon("data:image/png;base64,abc").is_err());
         assert!(validate_icon("data:image/png;base64,").is_err());
+    }
+
+    #[test]
+    fn token_validation_accepts_uuid() {
+        let token = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(valid_token(token).as_deref(), Some(token));
+        assert_eq!(valid_token(&format!("  {token}\n")).as_deref(), Some(token));
+    }
+
+    #[test]
+    fn token_validation_rejects_short_or_spaced() {
+        assert!(valid_token("").is_none());
+        assert!(valid_token("short").is_none());
+        assert!(valid_token("has space inside").is_none());
     }
 
     #[test]

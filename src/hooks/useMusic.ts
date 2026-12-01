@@ -172,12 +172,16 @@ export function useMusic() {
     if (pollBusyRef.current) return; // 上一拍未回，丢弃本拍（见 pollBusyRef 注释）
     pollBusyRef.current = true;
     try {
-      const m = await fetchMusic();
+      // 先读白名单再拉数据：后端按同一份白名单挑会话，
+      // 浏览器（不在白名单）抢走 current session 时仍能返回音乐播放器的会话。
+      const whitelist = useSettings.getState().settings.musicWhitelist ?? [];
+      const m = await fetchMusic(whitelist);
 
-      // —— 播放器白名单过滤 ——
+      // —— 播放器白名单过滤（兜底）——
       // 非空时只接受白名单内的会话（忽略大小写、子串匹配，与 eIsland 一致）；
       // 用 getState 读取，避免把白名单加进 useCallback 依赖而重建轮询定时器。
-      const whitelist = useSettings.getState().settings.musicWhitelist ?? [];
+      // 后端的白名单挑选已经保证「有白名单会话就返回它」，这里只拦两种情况：
+      // 白名单会话完全不存在（此时显示无音乐是对的），以及后端旧版本不认识参数。
       const appName = (m.app_name ?? "").trim().toLowerCase();
       // app_name 为空 ＝ 播放器没有上报自身标识（来源未知）：按「放行」处理——
       // 宁可多显示一个未知来源，也不要有歌正在放却什么都看不到。

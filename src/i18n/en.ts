@@ -258,15 +258,6 @@ export const en: Dict = {
   "settings.notification.sound.clock-watch": "Alarm · watch",
 
   // HTTP Bridge
-  "settings.notification.httpBridgeTitle": "Local Notification API",
-  "settings.notification.httpBridgeLabel": "Enable HTTP Bridge",
-  "settings.notification.httpBridgeHint": "When enabled, external apps can push notifications via local HTTP. Port is fixed at {port}, token rotates on each startup.",
-  "settings.notification.httpBridgePort": "Port",
-  "settings.notification.httpBridgeEndpoint": "Endpoint",
-  "settings.notification.httpBridgeCopyToken": "Copy Token",
-  "settings.notification.httpBridgeCopied": "Copied",
-  "settings.notification.httpBridgeNoToken": "Not running",
-  "settings.notification.httpBridgeRunning": "Running, {count} notifications",
   "settings.notification.chatTitle": "Chat apps",
   "settings.notification.chatFeishu": "Feishu messages",
   "settings.notification.chatFeishuHint":
@@ -383,6 +374,21 @@ export const en: Dict = {
   "settings.about.title": "About",
   "settings.external.title": "External links",
   "settings.external.hint": "These endpoints come from local third-party apps; adjust addresses and timeouts for your setup",
+  "settings.external.bridgeTitle": "HTTP loopback bridge",
+  "settings.external.bridgeLabel": "Enable",
+  "settings.external.bridgeHint":
+    "When enabled, external apps can push notifications through the local HTTP API. To also show them in the system notification center, turn on System notifications.",
+  "settings.external.bridgeEndpoint": "Endpoint",
+  "settings.external.bridgeCopyEndpoint": "Copy endpoint",
+  "settings.external.bridgeToken": "Token",
+  "settings.external.bridgeCopyToken": "Copy Token",
+  "settings.external.bridgeRegenerate": "Regenerate",
+  "settings.external.bridgeRegenerateConfirm":
+    "Regenerating invalidates the old Token immediately; any app already configured must switch to the new one. Continue?",
+  "settings.external.bridgeRegenerated": "Regenerated",
+  "settings.external.bridgeCopied": "Copied",
+  "settings.external.bridgeNoToken": "Not running",
+  "settings.external.bridgeRunning": "Running, {count} notifications",
   "settings.experimental.title": "Experimental",
   "settings.experimental.hint": "Off by default; promoted once they prove stable",
   "settings.about.subtitle": "Windows Dynamic Island",

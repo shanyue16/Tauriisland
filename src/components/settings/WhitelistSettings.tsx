@@ -146,7 +146,9 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
     setDetecting(true);
     setHint(null);
     try {
-      const m = await fetchMusic();
+      // 显式传空白名单：这里要看「系统当前在放什么」的原始会话，
+      // 不能被已有白名单挑选逻辑改变（否则检测出来的是已经在列表里的那个）。
+      const m = await fetchMusic([]);
       const name = m.app_name?.trim();
       if (!name) {
         setHint({ text: t("settings.music.detectNone"), tone: "warn" });

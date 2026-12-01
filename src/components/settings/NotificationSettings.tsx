@@ -253,98 +253,6 @@ function SoundPicker({ kind }: { kind: "notification" | "alarm" }) {
   );
 }
 
-interface BridgeStatus {
-  running: boolean;
-  port: number;
-  endpoint: string;
-  item_count: number;
-}
-
-function HttpBridgeCard() {
-  const { settings, updateSettings } = useSettings();
-  const { t } = useI18n();
-  const [status, setStatus] = useState<BridgeStatus | null>(null);
-  const [copyHint, setCopyHint] = useState<string | null>(null);
-
-  // 获取当前桥接状态
-  const refreshStatus = async () => {
-    try {
-      const s = await invoke<BridgeStatus>("bridge_status");
-      setStatus(s);
-    } catch {
-      setStatus(null);
-    }
-  };
-
-  useEffect(() => {
-    void refreshStatus();
-  }, [settings.httpBridgeEnabled]);
-
-  // 切换开关时调用 Rust 命令
-  const handleToggle = async (enabled: boolean) => {
-    updateSettings({ httpBridgeEnabled: enabled });
-    try {
-      await invoke("set_http_bridge", { enabled, port: settings.httpBridgePort });
-      await refreshStatus();
-    } catch (e) {
-      console.error("set_http_bridge failed:", e);
-    }
-  };
-
-  // 复制 token（当前简化为复制 endpoint）
-  const handleCopyEndpoint = async () => {
-    if (!status?.running) return;
-    try {
-      await navigator.clipboard.writeText(status.endpoint);
-      setCopyHint(t("settings.notification.httpBridgeCopied"));
-      setTimeout(() => setCopyHint(null), 2000);
-    } catch {
-      // 忽略
-    }
-  };
-
-  return (
-    <div
-      data-settings-section
-      data-label={t("settings.notification.httpBridgeTitle")}
-      className="rounded-lg p-4 space-y-3"
-      style={{ background: "var(--surface-1)" }}
-    >
-      <span className="text-[12px] font-medium">{t("settings.notification.httpBridgeTitle")}</span>
-      <ToggleRow
-        label={t("settings.notification.httpBridgeLabel")}
-        hint={t("settings.notification.httpBridgeHint", { port: settings.httpBridgePort })}
-        value={settings.httpBridgeEnabled}
-        onChange={(v) => void handleToggle(v)}
-      />
-      {settings.httpBridgeEnabled && status && (
-        <div className="space-y-2 pt-2">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="opacity-60">{t("settings.notification.httpBridgeEndpoint")}</span>
-            <span className="tabular-nums font-mono">
-              {status.running ? status.endpoint : t("settings.notification.httpBridgeNoToken")}
-            </span>
-          </div>
-          {status.running && (
-            <button
-              type="button"
-              onClick={() => void handleCopyEndpoint()}
-              style={BTN_STYLE}
-            >
-              {copyHint || t("settings.notification.httpBridgeCopyToken")}
-            </button>
-          )}
-          {status.running && (
-            <div className="text-[10px] opacity-45 leading-relaxed">
-              {t("settings.notification.httpBridgeRunning", { count: status.item_count })}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function NotificationSettings() {
   const { settings, updateSettings } = useSettings();
   const { t } = useI18n();
@@ -695,10 +603,7 @@ export default function NotificationSettings() {
         />
       </div>
 
-      {/* ④ HTTP 回环桥 */}
-      <HttpBridgeCard />
-
-      {/* ⑤ 聊天应用（飞书 / 微信） */}
+      {/* ④ 聊天应用（飞书 / 微信） */}
       <ChatSourcesCard />
     </div>
   );

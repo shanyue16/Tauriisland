@@ -73,23 +73,28 @@ async fn open_settings_window(app: AppHandle) -> Result<(), String> {
 }
 
 /// 获取当前音乐播放信息 — Rust SMTC，自动 spawn_blocking 避免阻塞主线程。
+///
+/// `whitelist` 由前端传当前音乐白名单：非空时优先返回白名单里的播放器会话。
+/// 这样浏览器（不在白名单）放视频抢走系统 current session 时，音乐页仍显示音乐。
 #[tauri::command]
-async fn get_music() -> Result<smtc::MusicInfo, String> {
-    smtc::get_music_info().await
+async fn get_music(whitelist: Option<Vec<String>>) -> Result<smtc::MusicInfo, String> {
+    smtc::get_music_info(whitelist.unwrap_or_default()).await
 }
 
 /// SMTC 播放控制 — spawn_blocking + WinRT STA。
 #[tauri::command]
-async fn control_music(action: String) -> Result<(), String> {
-    smtc::control_music(action).await
+async fn control_music(action: String, whitelist: Option<Vec<String>>) -> Result<(), String> {
+    smtc::control_music(action, whitelist.unwrap_or_default()).await
 }
 
 /// seek 到指定秒数（TryChangePlaybackPositionAsync）。
 #[tauri::command]
-async fn seek_music(position: f64) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || smtc::seek_music(position))
-        .await
-        .map_err(|e| format!("spawn_blocking: {}", e))?
+async fn seek_music(position: f64, whitelist: Option<Vec<String>>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        smtc::seek_music(position, whitelist.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking: {}", e))?
 }
 
 /// 查询 sidecar 运行状态 — 保留命令名但返回 disabled。
@@ -213,6 +218,12 @@ async fn set_http_bridge(
 #[tauri::command]
 async fn bridge_status() -> Result<http_bridge::BridgeStatus, String> {
     Ok(http_bridge::status())
+}
+
+/// 重新生成 HTTP 回环桥 token（不重启监听，内存里的桥接通知保留）。
+#[tauri::command]
+async fn regenerate_bridge_token() -> Result<http_bridge::BridgeStatus, String> {
+    http_bridge::regenerate_token()
 }
 
 // ── 设置页「开发者」：应用日志 ──────────────────────────────
@@ -530,6 +541,7 @@ pub fn run() {
             set_hotkeys,
             set_http_bridge,
             bridge_status,
+            regenerate_bridge_token,
             app_log_info,
             app_log_tail,
             app_log_set_persist,
