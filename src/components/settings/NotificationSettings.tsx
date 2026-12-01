@@ -464,9 +464,6 @@ export default function NotificationSettings() {
             t={t}
             ariaLabel={t("settings.notification.retention")}
           />
-          <div className="text-[10px] opacity-45 leading-relaxed mt-1">
-            {t("settings.notification.retentionHint")}
-          </div>
         </div>
       </div>
 
@@ -663,7 +660,6 @@ export default function NotificationSettings() {
         )}
         <ToggleRow
           label={t("settings.notification.alarm")}
-          hint={t("settings.notification.alarmHint")}
           value={settings.notifyOnAlarm}
           onChange={(v) => updateSettings({ notifyOnAlarm: v })}
         />

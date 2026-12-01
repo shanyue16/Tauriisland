@@ -32,6 +32,8 @@ export const zhCN: Dict = {
   "settings.shortcuts.hint": "点击键位框后按下新的组合键（至少带一个修饰键），Esc 取消",
   "settings.shortcuts.recording": "按下新的组合键…",
   "settings.shortcuts.errorTitle": "快捷键注册失败",
+  "settings.shortcuts.search": "搜索名称或快捷键",
+  "settings.shortcuts.searchEmpty": "没有匹配的快捷键",
 
   // ── 设置：外观 ──
   "settings.appearance.title": "外观",
@@ -221,7 +223,7 @@ export const zhCN: Dict = {
   "settings.notification.sendHint": "由本应用向系统发送通知。开发模式下通知归属的应用身份可能显示不准，安装版正常",
   "settings.notification.systemLabel": "系统通知（Windows 通知）",
   "settings.notification.systemHint":
-    "关闭后不再向 Windows 推送任何通知：应用内的提醒卡片与提示音照常工作，只是不进通知中心",
+    "关闭后不再向 Windows 推送任何通知，应用内的提醒卡片与提示音照常工作",
   "settings.notification.test": "测试通知",
   "settings.notification.testSent": "已发送。没看到请检查专注助手 / 请勿打扰",
   "settings.notification.testFail": "发送失败：请查看应用日志",

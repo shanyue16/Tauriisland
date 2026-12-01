@@ -26,6 +26,8 @@ function comboFromEvent(e: KeyboardEvent): string | null {
   const fn = /^F([1-9]|1[0-2])$/.exec(e.code);
   const main = letter?.[1] ?? digit?.[1] ?? fn?.[0] ?? null;
   if (!main || mods.length === 0) return null;
+  // 只有 Shift 的组合不能注册：Shift+A 就是打大写 A，全局劫持会把用户字都吃掉
+  if (mods.every((m) => m === "Shift")) return null;
   return [...mods, main].join("+");
 }
 
@@ -34,6 +36,7 @@ export default function ShortcutsSettings() {
   const { t } = useI18n();
   const [recording, setRecording] = useState<HotkeyField | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
 
   // 始终指向最新设置：录制结束恢复注册时要用当前值（闭包里的 settings 会旧）。
   const settingsRef = useRef(settings);
@@ -119,12 +122,34 @@ export default function ShortcutsSettings() {
     { field: "hotkeyToggle", label: t("settings.shortcuts.toggle") },
   ];
 
+  // 搜索同时匹配名称与当前键位（"toggle" / "Alt+Z" 都能命中）
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? rows.filter(
+        ({ field, label }) =>
+          label.toLowerCase().includes(q) || settings[field].toLowerCase().includes(q)
+      )
+    : rows;
+
   return (
     <div className="space-y-5">
       <h3 className="text-[13px] font-semibold opacity-90">{t("settings.shortcuts.title")}</h3>
 
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={t("settings.shortcuts.search")}
+        className="w-full text-[12px] px-3 py-1.5 rounded-md outline-none"
+        style={{
+          background: "var(--input-bg, rgba(0,0,0,0.2))",
+          boxShadow: "inset 0 0 0 1px var(--border, rgba(0,0,0,0.12))",
+          color: "inherit",
+        }}
+      />
+
       <div>
-        {rows.map(({ field, label }) => (
+        {shown.map(({ field, label }) => (
           <div key={field} className="flex items-center justify-between py-1.5">
             <span className="text-[11px] opacity-80">{label}</span>
             <button
@@ -148,6 +173,9 @@ export default function ShortcutsSettings() {
             </button>
           </div>
         ))}
+        {shown.length === 0 && (
+          <div className="text-[11px] opacity-45 py-2">{t("settings.shortcuts.searchEmpty")}</div>
+        )}
       </div>
 
       <p className="text-[10px] opacity-60 leading-relaxed">{t("settings.shortcuts.hint")}</p>

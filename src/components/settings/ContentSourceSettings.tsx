@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { SparklesIcon } from "../Icons";
 import { useSettings } from "../../stores/settings";
 import { useI18n } from "../../i18n";
 import { FIELD_STYLE } from "./styles";
@@ -49,18 +48,6 @@ export default function ContentSourceSettings() {
               ? t("settings.content.current", { city: settings.weatherCity })
               : t("settings.content.autoLocate")}
           </div>
-        </div>
-      </div>
-
-      {/* 未来扩展预告 */}
-      <div
-        className="rounded-lg p-4 flex flex-col items-center gap-2 opacity-60"
-        style={{ background: "var(--surface-1)" }}
-      >
-        <SparklesIcon size={20} className="opacity-80" />
-        <div className="text-[12px]">{t("settings.content.comingSoon")}</div>
-        <div className="text-center opacity-50 text-[11px]">
-          {t("settings.content.comingSoonHint")}
         </div>
       </div>
     </div>

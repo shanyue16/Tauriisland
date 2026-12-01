@@ -32,6 +32,8 @@ export const en: Dict = {
   "settings.shortcuts.hint": "Click a key box, then press a new combo (at least one modifier). Esc cancels.",
   "settings.shortcuts.recording": "Press a new combo…",
   "settings.shortcuts.errorTitle": "Hotkey registration failed",
+  "settings.shortcuts.search": "Search by name or shortcut",
+  "settings.shortcuts.searchEmpty": "No matching shortcuts",
 
   // ── Settings: Appearance ──
   "settings.appearance.title": "Appearance",
@@ -214,7 +216,7 @@ export const en: Dict = {
   "settings.notification.sendHint": "Sends notifications through the app. In dev mode the sender identity may look wrong; installed builds are fine.",
   "settings.notification.systemLabel": "System notification (Windows)",
   "settings.notification.systemHint":
-    "When off, nothing is pushed to Windows: in-app reminder cards and sounds still work, they just skip the notification center.",
+    "When off, nothing is pushed to Windows; in-app reminder cards and sounds keep working.",
   "settings.notification.test": "Test notification",
   "settings.notification.testSent": "Sent. If you don't see it, check Focus Assist / Do Not Disturb.",
   "settings.notification.testFail": "Send failed: check the app log.",
