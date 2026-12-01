@@ -207,6 +207,9 @@ export default function SettingsWindow() {
           background: panelBg,
           color: theme.text,
           border: `1px solid ${dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)"}`,
+          // 弹窗底色：`--surface-*` 是给岛用的半透明色，用在设置窗口的弹窗上会
+          // 透出后面的遮罩，看起来像「弹窗自己也被变暗了」。这里给一个不透明的变量。
+          ["--settings-modal-bg" as string]: dark ? "#1e1e22" : "#ffffff",
           overflow: "hidden",
         }}
       >

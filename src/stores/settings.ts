@@ -131,6 +131,8 @@ function normalizeBlacklist(value: unknown): string[] {
  * 而是落到 3 天或 7 天里更近的那个。
  */
 const RETENTION_DAYS = [0, 1, 3, 7, 14, 30, 60] as const;
+/** 内存监控可选的采样间隔（毫秒），与开发者页的分段一致。 */
+const MEMORY_INTERVAL_CHOICES: readonly number[] = [1000, 2000, 5000, 15000];
 
 function normalizeRetentionDays(value: unknown, def: number): number {
   const n = num(value, def, 0, 60);
@@ -174,6 +176,10 @@ const bool = (v: unknown, def: boolean): boolean => (typeof v === "boolean" ? v 
 const str = (v: unknown, def: string): string => (typeof v === "string" ? v : def);
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], def: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : def;
+
+/** 内存采样间隔只接受 1/2/5/15 秒，其它值一律回默认。 */
+const memoryInterval = (v: unknown, def: number): number =>
+  typeof v === "number" && MEMORY_INTERVAL_CHOICES.includes(v) ? v : def;
 
 /**
  * 自定义音效（data URL）规范化。
@@ -319,6 +325,13 @@ function normalizeSettings(raw: unknown): Settings {
     autoStart: bool(r.autoStart, d.autoStart),
     debugMode: bool(r.debugMode, d.debugMode),
     logToFile: bool(r.logToFile, d.logToFile),
+    logEnabled: bool(r.logEnabled, d.logEnabled),
+    logMode: r.logMode === "overwrite" ? "overwrite" : "append",
+    webviewContextMenu: bool(r.webviewContextMenu, d.webviewContextMenu),
+    memoryMonitorEnabled: bool(r.memoryMonitorEnabled, d.memoryMonitorEnabled),
+    memoryMonitorToFile: bool(r.memoryMonitorToFile, d.memoryMonitorToFile),
+    memoryMonitorMode: r.memoryMonitorMode === "overwrite" ? "overwrite" : "append",
+    memoryMonitorIntervalMs: memoryInterval(r.memoryMonitorIntervalMs, d.memoryMonitorIntervalMs),
     // 显示器
     multiMonitor: bool(r.multiMonitor, d.multiMonitor),
     dpiAware: bool(r.dpiAware, d.dpiAware),

@@ -251,9 +251,6 @@ const READY_RETRY: Duration = Duration::from_millis(300);
 /// 一次轮询里最多等多久（8 × 300 ms ≈ 2.4 s）。超过就交给「未就绪」分支。
 const READY_GRACE: Duration = Duration::from_millis(2500);
 
-/// 读不到微信时那张「请打开一次」提示卡留多久。它是提示而不是消息，别占着岛太久。
-const HINT_TTL_SECS: i64 = 600;
-
 /// 两个开关。默认值与前端 `DEFAULT_SETTINGS` 一致（两个来源都开），
 /// 前端设置加载完会再下发一次纠正。
 #[derive(Clone, Copy, Debug)]
@@ -393,14 +390,9 @@ fn watch_wechat(app: &AppHandle) {
                 reported_state = Some(state);
                 reported_rows = None;
                 emit_status(app, "wechat", state, None);
-                if state == "needs_priming" {
-                    http_bridge::push_external(
-                        app,
-                        WECHAT_ID_BASE,
-                        wechat_needs_window_notice(),
-                        HINT_TTL_SECS,
-                    );
-                }
+                // 「需要打开一次微信」原来会推一张提示卡进岛；用户要求改成
+                // 打开「微信消息」开关时的确认弹窗（见 NotificationSettings），
+                // 这里只留状态行，不再往通知列表塞卡片。
             }
             continue;
         }
@@ -557,25 +549,6 @@ fn wechat_notice(row: &wechat::ChatRow, hidden: bool) -> NotificationItem {
     }
 }
 
-/// 「读不到微信，请手动打开一次」的提示卡。
-///
-/// 它不是消息，是提示：微信的 UIA 树要窗口被打开过一次才存在（交接文档 §9），
-/// 而我们去动它的窗口会留下关不掉的微信界面，所以只把这件事告诉用户。
-fn wechat_needs_window_notice() -> NotificationItem {
-    NotificationItem {
-        id: 0,
-        app_id: "uia:wechat:needs-window".into(),
-        app_name: "微信".into(),
-        title: "需要打开一次微信".into(),
-        body: "微信的会话列表要先被打开过一次才能读取。打开一次微信即可，之后收起也没关系。".into(),
-        created_at: unix_now(),
-        kind: "chat".into(),
-        source: "wechat".into(),
-        external_id: Some("needs-window".into()),
-        icon: icons::for_source("wechat"),
-    }
-}
-
 /// 飞书的一行 → 一条待发通知。标签（外部 / 机器人 / 官方…）放在正文最前面。
 fn feishu_notice(row: &feishu::FeishuRow) -> NotificationItem {
     let mut body = row.preview.clone();
@@ -667,18 +640,6 @@ mod notice_tests {
             raw_name: String::new(),
         };
         assert_eq!(wechat_notice(&row, false).body, "13:27");
-    }
-
-    #[test]
-    fn needs_window_notice_tells_the_user_what_to_do() {
-        let item = wechat_needs_window_notice();
-        assert_eq!(item.source, "wechat");
-        assert_eq!(item.app_name, "微信");
-        assert_eq!(item.title, "需要打开一次微信");
-        // 提示必须说清「打开一次就行，之后收起也没关系」，否则用户会一直挂着窗口。
-        assert!(item.body.contains("打开一次"));
-        assert!(item.body.contains("收起"));
-        assert_eq!(item.external_id.as_deref(), Some("needs-window"));
     }
 
     #[test]

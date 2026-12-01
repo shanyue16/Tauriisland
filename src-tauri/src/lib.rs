@@ -9,6 +9,7 @@ mod fullscreen;
 mod hotkeys;
 mod http_bridge;
 mod icons;
+mod memwatch;
 mod notifications;
 mod single_instance;
 mod smtc;
@@ -59,7 +60,7 @@ pub(crate) fn create_settings_window(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| {
             // 窗口创建失败只会在前端弹一个 console.error，dev 里看不见；
             // 这里同时打到终端，排查时不用开 devtools。
-            eprintln!("[settings-window] 创建失败: {e}");
+            boot_log::error("window", &format!("设置窗口创建失败: {e}"));
             format!("创建设置窗口失败: {e}")
         })?;
 
@@ -221,6 +222,10 @@ async fn bridge_status() -> Result<http_bridge::BridgeStatus, String> {
 struct AppLogInfo {
     path: Option<String>,
     persist: bool,
+    /// 运行时日志总开关：关掉后连内存环都不进
+    enabled: bool,
+    /// `"append"` 或 `"overwrite"`（下一次启动生效）
+    mode: String,
     integrity: Option<String>,
     hint: String,
 }
@@ -230,6 +235,8 @@ fn app_log_info() -> AppLogInfo {
     AppLogInfo {
         path: boot_log::log_path().map(|p| p.display().to_string()),
         persist: boot_log::persist(),
+        enabled: boot_log::enabled(),
+        mode: boot_log::mode().to_string(),
         integrity: boot_log::integrity_rid().map(|rid| format!("{} (0x{rid:X})", boot_log::integrity_name(rid))),
         hint: boot_log::log_hint(),
     }
@@ -247,6 +254,85 @@ fn app_log_set_persist(enabled: bool) {
     boot_log::set_persist(enabled);
 }
 
+/// 运行时日志总开关。关掉后不再记录任何一行（内存里也不留）。
+#[tauri::command]
+fn app_log_set_enabled(enabled: bool) {
+    boot_log::set_enabled(enabled);
+}
+
+/// 从设置页往日志里写一行（自检汇总之类，不发系统通知）。
+#[tauri::command]
+fn app_log_note(text: String) {
+    boot_log::info("dev", &text);
+}
+
+/// 内存/CPU 采样的当前配置，供开发者页回显。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemWatchInfo {
+    enabled: bool,
+    /// 采样文件绝对路径（可能因为权限回退到 %TEMP%\Tauriisland-logs）
+    path: String,
+    to_file: bool,
+    mode: String,
+    interval_ms: u64,
+}
+
+#[tauri::command]
+fn memwatch_info() -> MemWatchInfo {
+    MemWatchInfo {
+        enabled: memwatch::enabled(),
+        path: memwatch::file_path().display().to_string(),
+        to_file: memwatch::to_file(),
+        mode: memwatch::mode().to_string(),
+        interval_ms: memwatch::interval_ms(),
+    }
+}
+
+/// 应用一次采样配置。幂等：值没变时开关状态不变、不会重开文件。
+#[tauri::command]
+fn memwatch_apply(enabled: bool, to_file: bool, mode: String, interval_ms: u64) {
+    memwatch::apply(enabled, to_file, &mode, interval_ms);
+}
+
+/// 在资源管理器里定位 memory.log（开发者页的文件夹按钮）。
+#[tauri::command]
+fn memwatch_reveal() -> Result<(), String> {
+    boot_log::reveal(&memwatch::file_path())
+}
+
+/// 用系统默认浏览器打开一个链接（关于页的仓库 / 反馈入口）。
+///
+/// 只放行本项目自己的 GitHub 地址：这个命令是给固定链接用的，不是通用「打开任意
+/// 网址」的能力，避免以后一个前端 bug 就能把用户带去任意页面。
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    const ALLOWED: [&str; 2] = [
+        "https://github.com/shanyue16/Tauriisland",
+        "https://github.com/shanyue16/Tauriisland/issues",
+    ];
+    if !ALLOWED.iter().any(|a| *a == url) {
+        return Err(format!("不允许打开的地址：{url}"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // rundll32 url.dll,FileProtocolHandler 比 `cmd /c start` 少一个黑框
+        std::process::Command::new("rundll32.exe")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(&url)
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("打开链接失败：{e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err("仅支持 Windows".to_string())
+    }
+}
+
 #[tauri::command]
 fn app_log_clear() -> Result<(), String> {
     boot_log::clear().map_err(|e| e.to_string())
@@ -254,8 +340,8 @@ fn app_log_clear() -> Result<(), String> {
 
 /// 导出当前日志到 Downloads，返回落盘路径。
 #[tauri::command]
-fn app_log_export() -> Result<String, String> {
-    boot_log::export().map(|p| p.display().to_string())
+fn app_log_export(stamp: Option<String>) -> Result<String, String> {
+    boot_log::export(stamp.as_deref()).map(|p| p.display().to_string())
 }
 
 /// 在资源管理器里选中日志文件。
@@ -263,6 +349,68 @@ fn app_log_export() -> Result<String, String> {
 fn app_log_reveal() -> Result<(), String> {
     let path = boot_log::log_path().ok_or_else(|| "日志文件不可用".to_string())?;
     boot_log::reveal(&path)
+}
+
+/// 切换日志写入方式（`"append"` / `"overwrite"`）。
+///
+/// 立刻写进标记文件，但**下一次启动**才真正生效 —— 本次运行的文件句柄已打开，
+/// 覆盖它等于把用户正在看的日志凭空截断。
+#[tauri::command]
+fn app_log_set_mode(mode: String) -> Result<(), String> {
+    boot_log::set_mode(&mode)
+}
+
+/// 开发者页「运行状态」快照：一次调用把各处状态凑齐。
+///
+/// 为什么合成一个命令：这些状态分别来自桥、聊天线程、通知库、SMTC，单页要发
+/// 6~7 次 invoke，既有先后也可能一两个失败把整页拖成半死不活。合成一个之后，
+/// 页面只处理「拿到 / 没拿到」两种结果。
+#[derive(serde::Serialize)]
+struct DevNotifications {
+    /// `wpndatabase.db-wal` 的字节数（新通知追加进 WAL，长度变化即代表有更新）
+    wal_len: u64,
+    /// `-wal` 的修改时间（Unix 秒，0 = 读不到）
+    wal_mtime: u64,
+    /// 主库的修改时间（Unix 秒，0 = 读不到）
+    db_mtime: u64,
+}
+
+#[derive(serde::Serialize)]
+struct DevSnapshot {
+    version: String,
+    pid: u32,
+    integrity: Option<String>,
+    log_path: Option<String>,
+    log_mode: String,
+    persist: bool,
+    log_enabled: bool,
+    bridge: http_bridge::BridgeStatus,
+    sidecar: serde_json::Value,
+    chat: Vec<chat::SourceStatus>,
+    notifications: DevNotifications,
+}
+
+#[tauri::command]
+fn dev_snapshot() -> DevSnapshot {
+    let (wal_len, wal_mtime, db_mtime) = notifications::change_fingerprint();
+    DevSnapshot {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        pid: std::process::id(),
+        integrity: boot_log::integrity_rid()
+            .map(|rid| format!("{} (0x{rid:X})", boot_log::integrity_name(rid))),
+        log_path: boot_log::log_path().map(|p| p.display().to_string()),
+        log_mode: boot_log::mode().to_string(),
+        persist: boot_log::persist(),
+        log_enabled: boot_log::enabled(),
+        bridge: http_bridge::status(),
+        sidecar: sidecar_status(),
+        chat: chat::statuses(),
+        notifications: DevNotifications {
+            wal_len,
+            wal_mtime,
+            db_mtime,
+        },
+    }
 }
 
 // ── 聊天来源开关（微信 / 飞书） ──────────────────────────────
@@ -323,7 +471,7 @@ fn set_hotkeys(app: tauri::AppHandle, quit: String, toggle: String) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    boot_log::log("run() entered");
+    boot_log::info("boot", "run() entered");
     // `--settings`：直接从命令行打开设置窗口（桌面快捷方式、排查时不必先展开岛）。
     // 已有实例在跑时，第二个进程把「打开设置」的意图通过命名事件转交给它，自己照常退出。
     let open_settings_on_start = std::env::args().skip(1).any(|a| a == "--settings");
@@ -331,7 +479,7 @@ pub fn run() {
     // 单实例判定必须在任何窗口/托盘/线程创建之前 —— 第二个实例直接在这里退出，
     // 只负责把已有的那个叫醒（见 single_instance 模块注释）。
     single_instance::ensure_single_instance(open_settings_on_start);
-    boot_log::log("single-instance ok");
+    boot_log::info("single", "single-instance ok");
 
     // 环境自检：用户侧「非提权双击 → 没有任何窗口、也没有日志」那次，
     // 连 %LOCALAPPDATA% 都写不进去；这里把每个目录的真实写入结果记下来，
@@ -346,9 +494,10 @@ pub fn run() {
             let exe = std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "（未知路径）".into());
-            boot_log::log(&format!(
-                "abort: 低完整性进程（0x{rid:X}），AppData 不可写，跳过 WebView2 创建"
-            ));
+            boot_log::error(
+                "boot",
+                &format!("abort: 低完整性进程（0x{rid:X}），AppData 不可写，跳过 WebView2 创建"),
+            );
             boot_log::fail_dialog(&format!(
                 "Tauriisland 无法在这个环境里启动。\n\n\
                  当前进程完整性 = Low（0x{rid:X}，S-1-16-4096）：它是被受限沙箱启动的，\
@@ -384,16 +533,24 @@ pub fn run() {
             app_log_info,
             app_log_tail,
             app_log_set_persist,
+            app_log_set_enabled,
+            app_log_note,
             app_log_clear,
             app_log_export,
             app_log_reveal,
+            app_log_set_mode,
+            memwatch_info,
+            memwatch_apply,
+            memwatch_reveal,
+            open_url,
+            dev_snapshot,
             set_chat_watch,
             chat_status,
             chat::chat_probe,
             open_settings_window,
         ])
         .setup(move |app| {
-            boot_log::log("setup() entered");
+            boot_log::info("boot", "setup() entered");
             // 初始隐藏 → 防止窗口在 (0,0) 闪一下
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(Some(monitor)) = window.current_monitor() {
@@ -418,7 +575,7 @@ pub fn run() {
             single_instance::spawn_settings_listener(app.handle().clone());
             if open_settings_on_start {
                 if let Err(e) = create_settings_window(app.handle()) {
-                    eprintln!("[settings-window] 启动参数 --settings 打开失败: {e}");
+                    boot_log::error("window", &format!("启动参数 --settings 打开设置窗口失败: {e}"));
                 }
             }
 
@@ -428,7 +585,7 @@ pub fn run() {
             // `.expect("error while building tauri application")` panic → 进程退出。
             // 托盘图标只是个附属功能，它失败时打印一行警告继续跑。
             if let Err(e) = setup_tray(app.handle()) {
-                eprintln!("[tray] 托盘初始化失败（应用继续运行，可从任务栏图标以外的方式使用）: {e}");
+                boot_log::warn("tray", &format!("托盘初始化失败（应用继续运行）: {e}"));
             }
 
             // 全屏隐藏：常驻检测线程。放在这里而不是 lazy 启动，是因为它必须从
@@ -447,7 +604,7 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
-            boot_log::log(&format!("build() failed: {e}"));
+            boot_log::error("boot", &format!("build() failed: {e}"));
             boot_log::fail_dialog(&format!(
                 "Tauriisland 初始化失败：\n\n{e}\n\n日志：{}",
                 boot_log::log_hint()
@@ -473,7 +630,7 @@ pub fn run() {
             event: tauri::WindowEvent::Destroyed,
             ..
         } if label == "main" && !QUITTING.load(Ordering::SeqCst) => {
-            eprintln!("[window] main 窗口被销毁 → 自动重建");
+            boot_log::warn("window", "main 窗口被销毁 → 自动重建");
             show_or_create_island(app);
         }
         _ => {}
@@ -508,7 +665,7 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "settings" => {
                 if let Err(e) = create_settings_window(app) {
-                    eprintln!("[settings-window] 托盘「设置」打开失败: {e}");
+                    boot_log::error("window", &format!("托盘「设置」打开设置窗口失败: {e}"));
                 }
             }
             "toggle" => hotkeys::toggle_island(app),
@@ -582,7 +739,7 @@ fn show_or_create_island(app: &AppHandle) {
             let _ = window.show();
             let _ = window.set_focus();
         }
-        Err(e) => eprintln!("[window] 重建 main 窗口失败: {e}"),
+        Err(e) => boot_log::error("window", &format!("重建 main 窗口失败: {e}")),
     }
 }
 

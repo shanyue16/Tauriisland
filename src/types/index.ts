@@ -89,8 +89,36 @@ export interface Settings {
   // 高级
   autoStart: boolean;
   debugMode: boolean;
+  /**
+   * 运行时日志总开关（设置页「开发者」）。
+   *
+   * 关掉 = 什么都不记：内存环也不进，本页只会明说「没有在记录」。
+   * `logToFile` 只管「记下来的要不要落盘」，两者不是一回事。
+   */
+  logEnabled: boolean;
   /** 是否把启动日志写入本地文件（设置页「开发者」）。默认开。 */
   logToFile: boolean;
+  /**
+   * 日志写入方式：`append` 保留历史，`overwrite` 每次启动清空文件。
+   * 只影响「下一次启动」——本次运行的文件已经打开。
+   */
+  logMode: "append" | "overwrite";
+  /**
+   * 是否放行 WebView2 自带的浏览器右键菜单（检查元素 / 另存为 / 打印…）。
+   * 默认关：正常使用时右键不该冒出浏览器菜单；排查界面问题时在开发者页打开。
+   */
+  webviewContextMenu: boolean;
+  /**
+   * 内存监控总开关（设置页「开发者」）。开着才会定时采样各进程 CPU/内存。
+   * 默认关：采样要遍历进程、读句柄，属于排查工具而不是日常功能。
+   */
+  memoryMonitorEnabled: boolean;
+  /** 采样结果是否写入 `memory.log`。默认开（开关打开时）。 */
+  memoryMonitorToFile: boolean;
+  /** 内存采样文件写入方式：`append` / `overwrite`（下次开启时生效）。 */
+  memoryMonitorMode: "append" | "overwrite";
+  /** 采样间隔（毫秒）：1000 / 2000 / 5000 / 15000。 */
+  memoryMonitorIntervalMs: number;
 
   // 显示器
   multiMonitor: boolean;
@@ -289,7 +317,14 @@ export const DEFAULT_SETTINGS: Settings = {
 
   autoStart: true,
   debugMode: false,
+  logEnabled: true,
   logToFile: true,
+  logMode: "append",
+  webviewContextMenu: false,
+  memoryMonitorEnabled: false,
+  memoryMonitorToFile: true,
+  memoryMonitorMode: "append",
+  memoryMonitorIntervalMs: 2000,
 
   multiMonitor: false,
   dpiAware: true,

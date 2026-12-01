@@ -705,6 +705,15 @@ function ChatSourcesCard() {
   const { settings, updateSettings } = useSettings();
   const { t } = useI18n();
   const [statuses, setStatuses] = useState<Record<string, ChatSourceStatus>>({});
+  /**
+   * 打开「微信消息」前的确认弹窗。
+   *
+   * 原先是读不到会话时往岛里推一张「需要打开一次微信」的提示卡（用户要求删掉）：
+   * 那张卡出现得太晚——用户已经勾上开关、等了半天没消息才看到它。改成勾上的
+   * 那一刻就把前提讲清楚，并且**确定按钮 3 秒后才可点**，避免手快连点直接略过。
+   */
+  const [askWeChat, setAskWeChat] = useState(false);
+  const [waitLeft, setWaitLeft] = useState(3);
 
   useEffect(() => {
     let cancelled = false;
@@ -726,6 +735,22 @@ function ChatSourcesCard() {
       void pending.then((unlisten) => unlisten());
     };
   }, []);
+
+  // 确认弹窗的 3 秒冷静期：每开一次重新计时
+  useEffect(() => {
+    if (!askWeChat) return;
+    setWaitLeft(3);
+    const timer = window.setInterval(() => {
+      setWaitLeft((n) => {
+        if (n <= 1) {
+          window.clearInterval(timer);
+          return 0;
+        }
+        return n - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [askWeChat]);
 
   const statusLine = (kind: string, enabled: boolean) => {
     if (!enabled) return null;
@@ -769,11 +794,72 @@ function ChatSourcesCard() {
       {statusLine("feishu", settings.notifyFeishu)}
       <ToggleRow
         label={t("settings.notification.chatWeChat")}
-        hint={t("settings.notification.chatWeChatHint")}
+        hint={t("settings.notification.chatWeChatToggleHint")}
         value={settings.notifyWeChat}
-        onChange={(v) => updateSettings({ notifyWeChat: v })}
+        onChange={(v) => {
+          // 打开前先讲前提；关闭直接生效
+          if (v) setAskWeChat(true);
+          else updateSettings({ notifyWeChat: false });
+        }}
       />
       {statusLine("wechat", settings.notifyWeChat)}
+
+      {askWeChat && (
+        <div
+          className="fixed inset-0 flex items-center justify-center"
+          style={{ zIndex: 40, background: "rgba(0,0,0,0.42)", backdropFilter: "blur(2px)" }}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setAskWeChat(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            style={{
+              width: 340,
+              padding: 18,
+              borderRadius: 14,
+              // 不透明底色：`--surface-1` 是给岛用的半透明白，套在这里会把遮罩透上来，
+              // 用户看到的是「弹窗和窗口一起变暗」。变量由 SettingsWindow 注入。
+              background: "var(--settings-modal-bg, #fff)",
+              color: "var(--island-text, inherit)",
+              border: "1px solid var(--border, rgba(0,0,0,0.10))",
+              boxShadow: "0 18px 48px rgba(0,0,0,0.45)",
+            }}
+          >
+            <div style={{ fontSize: 13, fontWeight: 600 }}>
+              {t("settings.notification.wechatConfirmTitle")}
+            </div>
+            <div style={{ marginTop: 8, fontSize: 11.5, lineHeight: 1.6, opacity: 0.75 }}>
+              {t("settings.notification.wechatConfirmBody")}
+            </div>
+            <div className="flex items-center justify-end" style={{ marginTop: 16, gap: 8 }}>
+              <button
+                type="button"
+                className="px-3 py-1 rounded-md text-[11px]"
+                style={{ background: "var(--surface-2)" }}
+                onClick={() => setAskWeChat(false)}
+              >
+                {t("settings.notification.wechatConfirmCancel")}
+              </button>
+              <button
+                type="button"
+                className="px-3 py-1 rounded-md text-[11px] disabled:opacity-40"
+                style={{ background: "var(--accent, #2563EB)", color: "#fff" }}
+                disabled={waitLeft > 0}
+                onClick={() => {
+                  updateSettings({ notifyWeChat: true });
+                  setAskWeChat(false);
+                }}
+              >
+                {waitLeft > 0
+                  ? t("settings.notification.wechatConfirmWait", { seconds: waitLeft })
+                  : t("settings.notification.wechatConfirmOk")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

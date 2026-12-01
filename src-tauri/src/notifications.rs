@@ -355,6 +355,11 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
 
         // 只取 toast：`tile` 是磁贴更新（Widgets 天气等），不是通知，
         // 实测每条 11KB XML，不过滤会把列表灌满（plan §2.3）。
+        //
+        // `Tauriisland.SelfTest` 是早期诊断脚本（Temp/scripts/show_test_toast.ps1）
+        // 直接调 WinRT 发出来的测试通知，对用户没有意义；但 Windows 会把这条记录
+        // 长期留在 wpndatabase 里，于是每次启动都被当成「历史通知」重新列出来。
+        // 脚本已删，这里再挡一道：系统库里还留着多少条，都不进岛。
         let mut stmt = conn
             .prepare(
                 "SELECT n.Id,
@@ -369,6 +374,7 @@ pub fn list_notifications(limit: usize) -> Result<Vec<NotificationItem>, String>
              LEFT JOIN HandlerAssets a
                     ON a.HandlerId = n.HandlerId AND a.AssetKey = 'IconUri'
              WHERE n.Type = 'toast'
+               AND COALESCE(h.PrimaryId, '') NOT LIKE 'Tauriisland.SelfTest%'
              ORDER BY n.ArrivalTime DESC
              LIMIT ?1",
             )

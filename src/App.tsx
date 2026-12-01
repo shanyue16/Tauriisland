@@ -146,15 +146,64 @@ function useChatWatchSync() {
 function useLogPersistSync() {
   useEffect(() => {
     let cancelled = false;
-    let applied: boolean | null = null;
+    let applied: string | null = null;
 
     const apply = () => {
       if (cancelled) return;
-      const { logToFile } = useSettings.getState().settings;
-      if (applied === logToFile) return;
-      applied = logToFile;
+      const { logEnabled, logToFile, logMode } = useSettings.getState().settings;
+      const key = `${logEnabled}|${logToFile}|${logMode}`;
+      if (applied === key) return;
+      applied = key;
+      // 总开关先下发：关掉之后下面两条也就不用记了
+      void invoke("app_log_set_enabled", { enabled: logEnabled }).catch(() => {
+        /* 日志开关失败不值得打扰用户 */
+      });
       void invoke("app_log_set_persist", { enabled: logToFile }).catch(() => {
         /* 日志开关失败不值得打扰用户 */
+      });
+      // 写入方式只写标记文件、下次启动生效；这里顺带推一次，避免重启后仍是旧值。
+      void invoke("app_log_set_mode", { mode: logMode }).catch(() => {});
+    };
+
+    void settingsReady.then(apply);
+    const unsubscribe = useSettings.subscribe(apply);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+}
+
+/**
+ * 让内存监控跟随设置。
+ *
+ * 真源是设置，真正在采样的是 Rust 侧的后台线程。挂载时按磁盘设置推一次，
+ * 否则用户上次开了采样、这次启动会被默认值（关）覆盖。
+ */
+function useMemWatchSync() {
+  useEffect(() => {
+    let cancelled = false;
+    let applied: string | null = null;
+
+    const apply = () => {
+      if (cancelled) return;
+      const {
+        memoryMonitorEnabled,
+        memoryMonitorToFile,
+        memoryMonitorMode,
+        memoryMonitorIntervalMs,
+      } = useSettings.getState().settings;
+      const key = `${memoryMonitorEnabled}|${memoryMonitorToFile}|${memoryMonitorMode}|${memoryMonitorIntervalMs}`;
+      if (applied === key) return;
+      applied = key;
+      void invoke("memwatch_apply", {
+        enabled: memoryMonitorEnabled,
+        toFile: memoryMonitorToFile,
+        mode: memoryMonitorMode,
+        intervalMs: memoryMonitorIntervalMs,
+      }).catch(() => {
+        /* 采样开关失败不值得打扰用户 */
       });
     };
 
@@ -179,6 +228,7 @@ function IslandRoot() {
   useChatWatchSync();
   useSettingsPreviewSync();
   useLogPersistSync();
+  useMemWatchSync();
   // 兜住渲染期异常：岛是常驻悬浮窗，静默卸载 = 用户眼里「岛凭空消失」且无法自救
   return (
     <IslandErrorBoundary>
