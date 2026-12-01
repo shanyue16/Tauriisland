@@ -93,7 +93,7 @@ export default function SettingsSectionNav({
   return (
     <div
       className="flex items-center gap-1 overflow-x-auto shrink-0"
-      style={{ padding: "4px 20px 8px" }}
+      style={{ padding: "12px 20px 10px" }}
     >
       {items.map((item) => (
         <button

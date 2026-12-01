@@ -304,7 +304,12 @@ function HttpBridgeCard() {
   };
 
   return (
-    <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+    <div
+      data-settings-section
+      data-label={t("settings.notification.httpBridgeTitle")}
+      className="rounded-lg p-4 space-y-3"
+      style={{ background: "var(--surface-1)" }}
+    >
       <span className="text-[12px] font-medium">{t("settings.notification.httpBridgeTitle")}</span>
       <ToggleRow
         label={t("settings.notification.httpBridgeLabel")}
@@ -417,7 +422,12 @@ export default function NotificationSettings() {
       {/* 页名由设置窗口的固定标题栏给出，正文不再重复一遍 */}
 
       {/* ① 读取 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+      <div
+        data-settings-section
+        data-label={t("settings.notification.readTitle")}
+        className="rounded-lg p-4 space-y-3"
+        style={{ background: "var(--surface-1)" }}
+      >
         <span className="text-[12px] font-medium">{t("settings.notification.readTitle")}</span>
         <ToggleRow
           label={t("settings.notification.readLabel")}
@@ -468,7 +478,12 @@ export default function NotificationSettings() {
       </div>
 
       {/* ①.5 新通知提醒 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+      <div
+        data-settings-section
+        data-label={t("settings.notification.alertTitle")}
+        className="rounded-lg p-4 space-y-3"
+        style={{ background: "var(--surface-1)" }}
+      >
         <span className="text-[12px] font-medium">{t("settings.notification.alertTitle")}</span>
         <ToggleRow
           label={t("settings.notification.alertLabel")}
@@ -498,7 +513,12 @@ export default function NotificationSettings() {
       </div>
 
       {/* ①.6 音效：通知音 / 闹钟音，各可试听与自定义 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+      <div
+        data-settings-section
+        data-label={t("settings.notification.soundTitle")}
+        className="rounded-lg p-4 space-y-3"
+        style={{ background: "var(--surface-1)" }}
+      >
         <span className="text-[12px] font-medium">{t("settings.notification.soundTitle")}</span>
         <div className="text-[10px] opacity-45 leading-relaxed">
           {t("settings.notification.soundHint")}
@@ -508,7 +528,12 @@ export default function NotificationSettings() {
       </div>
 
       {/* ② 黑名单 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+      <div
+        data-settings-section
+        data-label={t("settings.notification.blacklistTitle")}
+        className="rounded-lg p-4 space-y-3"
+        style={{ background: "var(--surface-1)" }}
+      >
         <div className="flex items-center justify-between">
           <span className="text-[12px] font-medium">{t("settings.notification.blacklistTitle")}</span>
           <span className="text-[11px] opacity-50">{t("common.countItems", { count: list.length })}</span>
@@ -631,7 +656,12 @@ export default function NotificationSettings() {
       </div>
 
       {/* ③ 发送 */}
-      <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+      <div
+        data-settings-section
+        data-label={t("settings.notification.sendTitle")}
+        className="rounded-lg p-4 space-y-3"
+        style={{ background: "var(--surface-1)" }}
+      >
         <span className="text-[12px] font-medium">{t("settings.notification.sendTitle")}</span>
         <div className="text-[11px] opacity-55 leading-relaxed">
           {t("settings.notification.sendHint")}
@@ -779,7 +809,12 @@ function ChatSourcesCard() {
   };
 
   return (
-    <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
+    <div
+      data-settings-section
+      data-label={t("settings.notification.chatTitle")}
+      className="rounded-lg p-4 space-y-3"
+      style={{ background: "var(--surface-1)" }}
+    >
       <span className="text-[12px] font-medium">{t("settings.notification.chatTitle")}</span>
       <ToggleRow
         label={t("settings.notification.chatFeishu")}
