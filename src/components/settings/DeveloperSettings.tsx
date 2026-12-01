@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import { useSettings } from "../../stores/settings";
 import { useScheduleStore } from "../../stores/schedule";
 import { sendNotification } from "../../services/notify";
+import Hint from "../Hint";
 import Toggle from "./Toggle";
 
 type AppLogInfo = {
@@ -27,6 +28,8 @@ type MemWatchInfo = {
 
 /** 采样间隔可选值，与设置里的 `memoryMonitorIntervalMs` 一致。 */
 const MEMORY_INTERVALS = [1000, 2000, 5000, 15000] as const;
+/** 设置页气泡的悬停节奏：1 秒后才出现，移开立刻消失（复用日程页的 Hint 机制）。 */
+const HINT_DELAY_MS = 1000;
 
 type BridgeStatus = {
   running: boolean;
@@ -436,61 +439,6 @@ export default function DeveloperSettings() {
   const box = "rounded-lg px-3 py-2 space-y-1.5";
   const surface = { background: "var(--surface-1)" } as const;
 
-  /**
-   * 悬浮说明气泡。
-   *
-   * 为什么不用原生 `title`：那是系统的方角气泡，字体和主题都不跟设置页走，长文案
-   * 还会拖到窗口外面。这里自己画一个圆角 + 阴影 + 1px 描边的气泡，跟设置页同色系。
-   * 悬浮 1 秒才出现（避免掠过按钮时到处冒气泡），移开立刻收起。
-   */
-  const Hint = ({ text, children }: { text: string; children: ReactNode }) => {
-    const [open, setOpen] = useState(false);
-    const timer = useRef<number | null>(null);
-
-    const cancel = () => {
-      if (timer.current !== null) {
-        window.clearTimeout(timer.current);
-        timer.current = null;
-      }
-    };
-    const schedule = () => {
-      cancel();
-      timer.current = window.setTimeout(() => setOpen(true), 1000);
-    };
-    const hide = () => {
-      cancel();
-      setOpen(false);
-    };
-
-    useEffect(() => cancel, []);
-
-    return (
-      <span
-        className="relative inline-flex"
-        onMouseEnter={schedule}
-        onMouseLeave={hide}
-        onFocus={schedule}
-        onBlur={hide}
-      >
-        {children}
-        {open && (
-          <span
-            role="tooltip"
-            className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[230px] -translate-x-1/2 whitespace-normal rounded-xl px-2.5 py-1.5 text-[10.5px] leading-relaxed"
-            style={{
-              background: "var(--settings-modal-bg, #fff)",
-              color: "var(--island-text, inherit)",
-              boxShadow:
-                "0 8px 24px rgba(0,0,0,0.18), inset 0 0 0 1px var(--border, rgba(0,0,0,0.12))",
-            }}
-          >
-            {text}
-          </span>
-        )}
-      </span>
-    );
-  };
-
   return (
     <div className="space-y-4">
       <h3 className="text-[13px] font-semibold opacity-90">
@@ -613,7 +561,7 @@ export default function DeveloperSettings() {
           >
             {t("settings.developer.testNotification")}
           </button>
-          <Hint text={t("settings.developer.selfCheckHint")}>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.selfCheckHint")}>
             <button
               type="button"
               className={btn}
@@ -703,7 +651,7 @@ export default function DeveloperSettings() {
           {(["append", "overwrite"] as const).map((m) => {
             const active = settings.logMode === m;
             return (
-              <Hint key={m} text={t("settings.developer.modeHint")}>
+              <Hint key={m} delayMs={HINT_DELAY_MS} detail={t("settings.developer.modeHint")}>
                 <button
                   type="button"
                   className={`${btn} ${active ? "font-medium" : "opacity-55"}`}
@@ -736,7 +684,7 @@ export default function DeveloperSettings() {
           >
             {t("settings.developer.copy")}
           </button>
-          <Hint text={t("settings.developer.exportHint")}>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.exportHint")}>
             <button
               type="button"
               className={btn}
@@ -867,7 +815,7 @@ export default function DeveloperSettings() {
               value={settings.memoryMonitorToFile}
               onChange={(v) => updateSettings({ memoryMonitorToFile: v })}
             />
-            <Hint text={t("settings.developer.memoryFolderHint")}>
+            <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.memoryFolderHint")}>
               <button
                 type="button"
                 className={btn}
@@ -887,7 +835,7 @@ export default function DeveloperSettings() {
             {(["append", "overwrite"] as const).map((m) => {
               const active = settings.memoryMonitorMode === m;
               return (
-                <Hint key={m} text={t("settings.developer.modeHint")}>
+                <Hint key={m} delayMs={HINT_DELAY_MS} detail={t("settings.developer.modeHint")}>
                   <button
                     type="button"
                     className={`${btn} ${active ? "font-medium" : "opacity-55"}`}

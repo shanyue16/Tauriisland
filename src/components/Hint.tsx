@@ -28,6 +28,7 @@ export default function Hint({
   detail,
   children,
   disabled = false,
+  delayMs = SHOW_DELAY_MS,
 }: {
   /** 主行（一般是一个短标题） */
   label?: string;
@@ -36,6 +37,8 @@ export default function Hint({
   children: React.ReactNode;
   /** 关掉提示（比如被禁用的按钮，提示由 aria-label 承担） */
   disabled?: boolean;
+  /** 悬停多久后出现；默认 320ms（日程页的节奏），设置页用 1000ms */
+  delayMs?: number;
 }) {
   const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -62,7 +65,7 @@ export default function Hint({
     // 必须在同步阶段读（React 事件处理后 currentTarget 会被置空）
     themeVarsRef.current = readPortalThemeVars(e.currentTarget as Element);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setTip({ x, y }), SHOW_DELAY_MS);
+    timerRef.current = window.setTimeout(() => setTip({ x, y }), delayMs);
   };
 
   const handleMove = (e: React.MouseEvent) => {
