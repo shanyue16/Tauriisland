@@ -2,7 +2,7 @@ import type { MusicData } from "../types/music";
 import type { LyricLine } from "../types/lyrics";
 import { useCoverAccent } from "../hooks/useCoverAccent";
 import { useScrub } from "../hooks/useScrub";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import { controlPlayback } from "../services/playbackControl";
 import { isStageControlActive } from "../services/playbackSources/stage";
 import { formatClock } from "../utils/format";

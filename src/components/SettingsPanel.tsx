@@ -27,7 +27,7 @@ import {
   TerminalIcon,
 } from "./Icons";
 import { useSettings } from "../stores/settings";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import { THEME_PRESETS } from "../types";
 
 type TabKey =

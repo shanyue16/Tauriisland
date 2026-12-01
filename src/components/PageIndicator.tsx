@@ -1,4 +1,4 @@
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 
 interface PageIndicatorProps {
   /** 总页数 */

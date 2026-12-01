@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hint from "../components/Hint";
 import ScheduleEditor from "../components/schedule/ScheduleEditor";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import { useInnerScroll } from "../hooks/useInnerScroll";
 import { useScheduleStore } from "../stores/schedule";
 import { parseIcs } from "../services/ics";

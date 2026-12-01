@@ -1,5 +1,5 @@
 import { useSettings } from "../../stores/settings";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 
 /**
  * 实验性页

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import { useSettings } from "../../stores/settings";
 import { BTN_STYLE } from "./styles";
 

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useSettings } from "../stores/settings";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import { THEME_PRESETS, type ThemeType } from "../types";
 
 /**

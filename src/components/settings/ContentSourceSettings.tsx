@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useSettings } from "../../stores/settings";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import { FIELD_STYLE } from "./styles";
 
 export default function ContentSourceSettings() {

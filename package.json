@@ -12,6 +12,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
+    "i18n:check": "node scripts/check-i18n.cjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

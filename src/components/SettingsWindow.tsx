@@ -4,7 +4,7 @@ import SettingsPanel from "./SettingsPanel";
 import { THEME_PRESETS } from "../types";
 import { useSettings } from "../stores/settings";
 import { islandThemeVars } from "../utils/themeVars";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 
 /**
  * 独立的设置窗口（label = "settings"，由 Rust 的 `open_settings_window` 创建）。

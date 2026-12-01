@@ -3,7 +3,7 @@ import { getCurrentWindow, LogicalSize, LogicalPosition } from "@tauri-apps/api/
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "../stores/settings";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import { type HorizontalPosition, type IslandState, THEME_PRESETS } from "../types";
 import QuickSettings from "./QuickSettings";
 import TimePage from "../pages/TimePage";

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 
 export default function TimePage() {
   const { t } = useI18n();

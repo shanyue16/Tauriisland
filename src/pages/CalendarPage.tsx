@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetch } from "@tauri-apps/plugin-http";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import { useScheduleStore } from "../stores/schedule";
 import type { Occurrence } from "../types/schedule";
 import { endOfDay, toLocalDateKey } from "../utils/recurrence";

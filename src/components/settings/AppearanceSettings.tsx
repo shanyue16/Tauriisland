@@ -1,5 +1,5 @@
 import { useSettings } from "../../stores/settings";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import type { LanguageSetting, ThemeType } from "../../types";
 import { THEME_PRESETS } from "../../types";
 import Dropdown from "./Dropdown";

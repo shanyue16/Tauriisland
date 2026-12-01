@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import Dropdown from "../settings/Dropdown";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import { useSettings } from "../../stores/settings";
 import { useScheduleStore } from "../../stores/schedule";
 import { toLocalDateKey } from "../../utils/recurrence";

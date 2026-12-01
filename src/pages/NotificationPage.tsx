@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useNotifications, formatRelativeTime } from "../hooks/useNotifications";
 import { useSettings } from "../stores/settings";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import { useInnerScroll } from "../hooks/useInnerScroll";
 import { lineClampStyle } from "../utils/text";
 import type { NotificationItem } from "../types/notification";

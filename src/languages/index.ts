@@ -6,7 +6,9 @@ import type { Dict, LangCode, Language, Params } from "./types";
 /**
  * 自研轻量 i18n（零新依赖）。
  *
- * - 字典：`zh-CN.ts`（权威中文）+ `en.ts`（英文）。加语言 = 新增字典文件 + 在 DICTS 注册一行。
+ * - 目录：`languages/zh-CN/`（权威中文）与 `languages/en/`，每个页面一个文件，由各目录 index.ts 合并。
+ *   加页面 = 在对应 locale 下新增页面文件并在 index.ts 合并；加语言 = 新增 locale 目录 + 在 DICTS 注册一行。
+ * - 词条同步：`npm run i18n:check` 校验中英 key 一致、代码里用到的 key 都存在。
  * - 语言设置：`settings.language` = "auto" | "zh-CN" | "en"，默认 "auto"。
  *   "auto" 跟随 `navigator.language`：zh → 中文、en → 英文，其它/无法探测回退中文。
  * - 切换：`setLanguage()` 写 settings store，复用其 200ms 去抖落盘；store 订阅同步当前语言。
@@ -18,6 +20,16 @@ const DICTS: Record<Language, Dict> = {
   en,
 };
 const FALLBACK: Language = "zh-CN";
+
+// 开发期兜底：两种语言的 key 集合必须一致（生产构建不执行）。
+// 漏翻时 t() 会回退到中文，界面上看不出来，所以在第一次加载时提醒一次。
+if (import.meta.env.DEV) {
+  const enKeys = new Set(Object.keys(en));
+  const missing = Object.keys(zhCN).filter((key) => !enKeys.has(key));
+  if (missing.length > 0) {
+    console.warn(`[languages] en 缺少 ${missing.length} 个 key，将回退中文：`, missing.slice(0, 10));
+  }
+}
 
 /** 系统语言只探测一次（navigator.language 在运行期基本不变） */
 let cachedSystem: Language | null = null;

@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 
 /**
  * 两份「名字列表」设置项共用的增删逻辑（通知黑名单 / 音乐白名单）。

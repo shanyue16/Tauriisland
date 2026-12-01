@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import { useSettings } from "../../stores/settings";
 import { useScheduleStore } from "../../stores/schedule";
 import { sendNotification } from "../../services/notify";

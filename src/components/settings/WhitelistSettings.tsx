@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSettings } from "../../stores/settings";
 import { useNameList } from "./useNameList";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import { fetchMusic } from "../../services/music";
 import { probeLocalLyric } from "../../services/playbackSources/folia";
 import {

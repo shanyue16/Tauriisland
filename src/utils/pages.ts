@@ -9,7 +9,7 @@
 
 export interface PageDef<K extends string = string> {
   key: K;
-  /** i18n key（页面标签；当前未渲染，供未来 UI 使用） */
+  /** 语言 key（页面标签；当前未渲染，供未来 UI 使用） */
   labelKey: string;
 }
 

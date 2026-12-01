@@ -1,5 +1,5 @@
 import { useSettings } from "../../stores/settings";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import Toggle from "./Toggle";
 
 export default function AdvancedSettings() {

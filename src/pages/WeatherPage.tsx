@@ -1,5 +1,5 @@
 import { getWeatherIcon, weatherTextToIconCode } from "../components/Icons";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import type { WeatherData } from "../types/weather";
 
 interface WeatherPageProps {

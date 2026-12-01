@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import logo from "../../assets/logo.png";
 import { APP_STACK_LINE, APP_VERSION } from "../../config/appInfo";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 
 const REPO_URL = "https://github.com/shanyue16/Tauriisland";
 const ISSUES_URL = "https://github.com/shanyue16/Tauriisland/issues";

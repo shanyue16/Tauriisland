@@ -1,4 +1,4 @@
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import { MusicInterfacesSettings } from "./WhitelistSettings";
 import HttpBridgeCard from "./HttpBridgeCard";
 

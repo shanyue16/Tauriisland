@@ -4,7 +4,7 @@ import { BTN_STYLE, FIELD_STYLE } from "./styles";
 import { useNameList } from "./useNameList";
 import { MAX_CUSTOM_SOUND_ITEMS, useSettings } from "../../stores/settings";
 import { toMeta, useCustomSounds } from "../../stores/customSounds";
-import { useI18n } from "../../i18n";
+import { useI18n } from "../../languages";
 import { fetchNotifications } from "../../services/notifications";
 import { sendNotification } from "../../services/notify";
 import { invoke } from "@tauri-apps/api/core";

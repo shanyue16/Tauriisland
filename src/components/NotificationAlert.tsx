@@ -1,5 +1,5 @@
 import type { Ref } from "react";
-import { useI18n } from "../i18n";
+import { useI18n } from "../languages";
 import { lineClampStyle } from "../utils/text";
 import type { NotificationItem } from "../types/notification";
 
