@@ -217,6 +217,31 @@ input[type="range"]::-webkit-slider-thumb:hover {
   transform: translateX(0);
 }
 
+/* 内容区顶部的横向选项栏（按分区跳转） */
+.settings-nav-tab {
+  background: transparent;
+  color: var(--island-text-muted);
+  border: none;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease-out,
+    color 0.16s ease-out;
+}
+.settings-nav-tab:hover {
+  background: var(--sidebar-tab-hover);
+  color: var(--island-text);
+}
+.settings-nav-tab.active {
+  background: var(--sidebar-tab-active);
+  color: var(--island-text);
+  font-weight: 600;
+}
+
 /* ===== SVG 呼吸律动边框（已移除） =====
    原先此处的 .island-belt-static + @keyframes beltRhythm 服务于 Island.tsx 的
    ExpandedBorder 组件：其 <svg> 缺 viewBox，<rect width="99" height="99"> 被当作

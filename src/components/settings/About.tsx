@@ -46,25 +46,24 @@ export default function About() {
         </div>
       </div>
 
-      <div className="rounded-lg overflow-hidden" style={{ background: "var(--surface-1)" }}>
+      <div className="flex items-center gap-2">
         <button
           type="button"
-          className={`${linkClass} w-full text-left`}
+          className={`${linkClass} flex-1 justify-center`}
+          style={{ background: "var(--surface-1)" }}
           onClick={() => open(REPO_URL)}
         >
           <GitHubMark />
-          <span className="flex-1">{t("settings.about.repository")}</span>
-          <span className="text-[10px] opacity-40 select-text">shanyue16/Tauriisland</span>
+          <span>{t("settings.about.repository")}</span>
         </button>
-        <div style={{ height: 1, background: "var(--border, rgba(0,0,0,0.08))" }} />
         <button
           type="button"
-          className={`${linkClass} w-full text-left`}
+          className={`${linkClass} flex-1 justify-center`}
+          style={{ background: "var(--surface-1)" }}
           onClick={() => open(ISSUES_URL)}
         >
           <GitHubMark />
-          <span className="flex-1">{t("settings.about.reportIssue")}</span>
-          <span className="text-[10px] opacity-40">↗</span>
+          <span>{t("settings.about.reportIssue")}</span>
         </button>
       </div>
 

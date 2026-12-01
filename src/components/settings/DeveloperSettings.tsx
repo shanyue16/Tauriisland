@@ -28,8 +28,8 @@ type MemWatchInfo = {
 
 /** 采样间隔可选值，与设置里的 `memoryMonitorIntervalMs` 一致。 */
 const MEMORY_INTERVALS = [1000, 2000, 5000, 15000] as const;
-/** 设置页气泡的悬停节奏：1 秒后才出现，移开立刻消失（复用日程页的 Hint 机制）。 */
-const HINT_DELAY_MS = 1000;
+/** 设置页气泡的悬停节奏：与日程页统一为 320ms。 */
+const HINT_DELAY_MS = 320;
 
 type BridgeStatus = {
   running: boolean;
@@ -534,33 +534,39 @@ export default function DeveloperSettings() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className={btn}
-            style={surface}
-            onClick={() => void onReadMusic()}
-            disabled={busy}
-          >
-            {t("settings.developer.readMusic")}
-          </button>
-          <button
-            type="button"
-            className={btn}
-            style={surface}
-            onClick={() => void onCheckNotifications()}
-            disabled={busy}
-          >
-            {t("settings.developer.checkNotifications")}
-          </button>
-          <button
-            type="button"
-            className={btn}
-            style={surface}
-            onClick={() => void onSendTestNotification()}
-            disabled={busy}
-          >
-            {t("settings.developer.testNotification")}
-          </button>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.readMusicHint")}>
+            <button
+              type="button"
+              className={btn}
+              style={surface}
+              onClick={() => void onReadMusic()}
+              disabled={busy}
+            >
+              {t("settings.developer.readMusic")}
+            </button>
+          </Hint>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.checkNotificationsHint")}>
+            <button
+              type="button"
+              className={btn}
+              style={surface}
+              onClick={() => void onCheckNotifications()}
+              disabled={busy}
+            >
+              {t("settings.developer.checkNotifications")}
+            </button>
+          </Hint>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.testNotificationHint")}>
+            <button
+              type="button"
+              className={btn}
+              style={surface}
+              onClick={() => void onSendTestNotification()}
+              disabled={busy}
+            >
+              {t("settings.developer.testNotification")}
+            </button>
+          </Hint>
           <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.selfCheckHint")}>
             <button
               type="button"
@@ -572,14 +578,16 @@ export default function DeveloperSettings() {
               {t("settings.developer.selfCheck")}
             </button>
           </Hint>
-          <button
-            type="button"
-            className={btn}
-            style={surface}
-            onClick={() => void loadSchedule()}
-          >
-            {t("settings.developer.reloadSchedule")}
-          </button>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.reloadScheduleHint")}>
+            <button
+              type="button"
+              className={btn}
+              style={surface}
+              onClick={() => void loadSchedule()}
+            >
+              {t("settings.developer.reloadSchedule")}
+            </button>
+          </Hint>
         </div>
 
         {music && (
@@ -644,6 +652,16 @@ export default function DeveloperSettings() {
           {t("settings.developer.webviewMenuHint")}
         </div>
 
+        {/* 调试模式：从「高级」页搬来。控制控制台里每拍的 [useMusic] tick 这类日志 */}
+        <Toggle
+          label={t("settings.advanced.debugMode")}
+          value={settings.debugMode}
+          onChange={(v) => updateSettings({ debugMode: v })}
+        />
+        <div className="text-[10.5px] opacity-45 -mt-1">
+          {t("settings.developer.debugModeHint")}
+        </div>
+
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] opacity-50 shrink-0 w-[76px]">
             {t("settings.developer.logMode")}
@@ -672,18 +690,22 @@ export default function DeveloperSettings() {
           })}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={btn} style={surface} onClick={() => void load()}>
-            {t("settings.developer.refresh")}
-          </button>
-          <button
-            type="button"
-            className={btn}
-            style={surface}
-            onClick={() => void onCopy()}
-            disabled={lines.length === 0}
-          >
-            {t("settings.developer.copy")}
-          </button>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.refreshHint")}>
+            <button type="button" className={btn} style={surface} onClick={() => void load()}>
+              {t("settings.developer.refresh")}
+            </button>
+          </Hint>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.copyHint")}>
+            <button
+              type="button"
+              className={btn}
+              style={surface}
+              onClick={() => void onCopy()}
+              disabled={lines.length === 0}
+            >
+              {t("settings.developer.copy")}
+            </button>
+          </Hint>
           <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.exportHint")}>
             <button
               type="button"
@@ -695,18 +717,22 @@ export default function DeveloperSettings() {
               {t("settings.developer.export")}
             </button>
           </Hint>
-          <button
-            type="button"
-            className={btn}
-            style={surface}
-            onClick={() => void onReveal()}
-            disabled={!info?.path}
-          >
-            {t("settings.developer.reveal")}
-          </button>
-          <button type="button" className={btn} style={surface} onClick={() => void onClear()}>
-            {t("settings.developer.clear")}
-          </button>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.revealHint")}>
+            <button
+              type="button"
+              className={btn}
+              style={surface}
+              onClick={() => void onReveal()}
+              disabled={!info?.path}
+            >
+              {t("settings.developer.reveal")}
+            </button>
+          </Hint>
+          <Hint delayMs={HINT_DELAY_MS} detail={t("settings.developer.clearHint")}>
+            <button type="button" className={btn} style={surface} onClick={() => void onClear()}>
+              {t("settings.developer.clear")}
+            </button>
+          </Hint>
           {note && <span className="text-[11px] opacity-60">{note}</span>}
         </div>
 

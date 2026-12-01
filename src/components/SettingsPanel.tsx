@@ -5,21 +5,24 @@ import InteractionSettings from "./settings/InteractionSettings";
 import ContentSourceSettings from "./settings/ContentSourceSettings";
 import WhitelistSettings from "./settings/WhitelistSettings";
 import AdvancedSettings from "./settings/AdvancedSettings";
-import MonitorSettings from "./settings/MonitorSettings";
 import NotificationSettings from "./settings/NotificationSettings";
 import ShortcutsSettings from "./settings/ShortcutsSettings";
+import ExternalLinksSettings from "./settings/ExternalLinksSettings";
+import ExperimentalSettings from "./settings/ExperimentalSettings";
 import About from "./settings/About";
 import DeveloperSettings from "./settings/DeveloperSettings";
+import SettingsSectionNav from "./SettingsSectionNav";
 import {
   PaletteIcon,
   MoveIcon,
   MouseIcon,
   KeyboardIcon,
   ClipboardListIcon,
+  NoteIcon,
   SparklesIcon,
   WrenchIcon,
-  MonitorIcon,
   BellIcon,
+  LinkIcon,
   InfoIcon,
   TerminalIcon,
 } from "./Icons";
@@ -36,7 +39,8 @@ type TabKey =
   | "whitelist"
   | "notification"
   | "advanced"
-  | "monitor"
+  | "external"
+  | "experimental"
   | "developer"
   | "about";
 
@@ -48,16 +52,18 @@ const TABS: { key: TabKey; labelKey: string; Icon: IconType }[] = [
   { key: "interaction", labelKey: "settings.tabs.interaction", Icon: MouseIcon },
   { key: "shortcuts", labelKey: "settings.tabs.shortcuts", Icon: KeyboardIcon },
   { key: "content", labelKey: "settings.tabs.content", Icon: ClipboardListIcon },
-  { key: "whitelist", labelKey: "settings.tabs.music", Icon: SparklesIcon },
+  { key: "whitelist", labelKey: "settings.tabs.music", Icon: NoteIcon },
   { key: "notification", labelKey: "settings.tabs.notification", Icon: BellIcon },
   { key: "advanced", labelKey: "settings.tabs.advanced", Icon: WrenchIcon },
-  { key: "monitor", labelKey: "settings.tabs.monitor", Icon: MonitorIcon },
+  { key: "external", labelKey: "settings.tabs.external", Icon: LinkIcon },
+  { key: "experimental", labelKey: "settings.tabs.experimental", Icon: SparklesIcon },
   { key: "developer", labelKey: "settings.tabs.developer", Icon: TerminalIcon },
   { key: "about", labelKey: "settings.tabs.about", Icon: InfoIcon },
 ];
 
 export default function SettingsPanel() {
   const [active, setActive] = useState<TabKey>("appearance");
+  const [body, setBody] = useState<HTMLDivElement | null>(null);
   const { settings } = useSettings();
   const { t, lang } = useI18n();
   const theme = THEME_PRESETS[settings.theme];
@@ -72,7 +78,7 @@ export default function SettingsPanel() {
       className="w-full h-full flex"
       style={{ color: theme.text, background: "transparent" }}
     >
-      {/* 侧边栏：10 个标签全部可见（导航项被折起来是硬伤，不滚动）。
+      {/* 侧边栏：12 个标签全部可见（导航项被折起来是硬伤，不滚动）。
           行高 34px 比旧版（25px）明显更好点，图标与文字也一起放大。 */}
       <div
         className="flex flex-col overflow-hidden shrink-0"
@@ -116,26 +122,32 @@ export default function SettingsPanel() {
         ))}
       </div>
 
-      {/* 右侧内容区：分区标题由 .settings-body h3 统一成「小标题 + 发丝线」，
-          八个面板不必逐个改（未分层的 CSS 规则优先于 Tailwind 的 utilities 层）。 */}
-      <div
-        className="flex-1 overflow-y-auto settings-body"
-        style={{ padding: "16px 20px 20px" }}
-      >
-        {/* key 换页 + .panel-swap：分区切换时新面板从下方 4px 淡入。
-            用 remount（key）而不是常驻八份，是因为八个面板里有两个在挂载时读盘。 */}
-        <div key={active} className="panel-swap">
-          {active === "appearance" && <AppearanceSettings />}
-          {active === "position" && <PositionSettings />}
-          {active === "interaction" && <InteractionSettings />}
-          {active === "shortcuts" && <ShortcutsSettings />}
-          {active === "content" && <ContentSourceSettings />}
-          {active === "whitelist" && <WhitelistSettings />}
-          {active === "notification" && <NotificationSettings />}
-          {active === "advanced" && <AdvancedSettings />}
-          {active === "monitor" && <MonitorSettings />}
-          {active === "developer" && <DeveloperSettings />}
-          {active === "about" && <About />}
+      {/* 右侧内容区：顶部横向选项栏（按当前页面分区自动生成）+ 滚动面板。
+          分区标题由 .settings-body h3 统一成「小标题 + 发丝线」，
+          各面板不必逐个改（未分层的 CSS 规则优先于 Tailwind 的 utilities 层）。 */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <SettingsSectionNav scroller={body} pageKey={active} />
+        <div
+          ref={setBody}
+          className="flex-1 overflow-y-auto settings-body"
+          style={{ padding: "16px 20px 20px" }}
+        >
+          {/* key 换页 + .panel-swap：分区切换时新面板从下方 4px 淡入。
+              用 remount（key）而不是常驻八份，是因为八个面板里有两个在挂载时读盘。 */}
+          <div key={active} className="panel-swap">
+            {active === "appearance" && <AppearanceSettings />}
+            {active === "position" && <PositionSettings />}
+            {active === "interaction" && <InteractionSettings />}
+            {active === "shortcuts" && <ShortcutsSettings />}
+            {active === "content" && <ContentSourceSettings />}
+            {active === "whitelist" && <WhitelistSettings />}
+            {active === "notification" && <NotificationSettings />}
+            {active === "advanced" && <AdvancedSettings />}
+            {active === "external" && <ExternalLinksSettings />}
+            {active === "experimental" && <ExperimentalSettings />}
+            {active === "developer" && <DeveloperSettings />}
+            {active === "about" && <About />}
+          </div>
         </div>
       </div>
     </div>

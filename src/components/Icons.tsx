@@ -134,6 +134,27 @@ export function SparklesIcon(props: IconProps) {
   );
 }
 
+/** 歌曲（音符）——设置侧边栏的「歌曲」页 */
+export function NoteIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M9 18V5l10-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="16" cy="16" r="3" />
+    </svg>
+  );
+}
+
+/** 外部链接（链条）——设置侧边栏的「外部链接」页 */
+export function LinkIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+
 // ===== 天气图标 =====
 
 export function SunIcon(props: IconProps) {

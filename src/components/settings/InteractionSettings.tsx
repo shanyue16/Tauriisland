@@ -1,6 +1,6 @@
 import { useSettings } from "../../stores/settings";
 import { useI18n } from "../../i18n";
-import { ANIMATION_DURATION, type AnimationSpeed } from "../../types";
+import { ANIMATION_DURATION, type AnimationSpeed, type FullscreenHideAnim } from "../../types";
 import Toggle from "./Toggle";
 
 const SPEEDS: { key: AnimationSpeed; labelKey: string }[] = [
@@ -9,6 +9,18 @@ const SPEEDS: { key: AnimationSpeed; labelKey: string }[] = [
   { key: "fast", labelKey: "settings.interaction.speedFast" },
 ];
 
+const FULLSCREEN_ANIMS: { key: FullscreenHideAnim; labelKey: string }[] = [
+  { key: "fade", labelKey: "settings.advanced.hideAnim.fade" },
+  { key: "slide", labelKey: "settings.advanced.hideAnim.slide" },
+  { key: "both", labelKey: "settings.advanced.hideAnim.both" },
+];
+
+const segmentStyle = (active: boolean) => ({
+  background: active ? "var(--surface-3)" : "var(--surface-1)",
+  cursor: "pointer",
+  border: "none",
+  color: "var(--island-text)",
+} as const);
 
 export default function InteractionSettings() {
   const { settings, updateSettings } = useSettings();
@@ -29,9 +41,7 @@ export default function InteractionSettings() {
           max={500}
           step={50}
           value={settings.hoverDelay}
-          onChange={(e) =>
-            updateSettings({ hoverDelay: Number(e.target.value) })
-          }
+          onChange={(e) => updateSettings({ hoverDelay: Number(e.target.value) })}
         />
       </div>
 
@@ -46,9 +56,7 @@ export default function InteractionSettings() {
           max={5000}
           step={100}
           value={settings.collapseDelay}
-          onChange={(e) =>
-            updateSettings({ collapseDelay: Number(e.target.value) })
-          }
+          onChange={(e) => updateSettings({ collapseDelay: Number(e.target.value) })}
         />
       </div>
 
@@ -66,15 +74,7 @@ export default function InteractionSettings() {
               key={s.key}
               onClick={() => updateSettings({ animationSpeed: s.key })}
               className="flex-1 py-1.5 rounded-md text-[11px]"
-              style={{
-                background:
-                  settings.animationSpeed === s.key
-                    ? "var(--surface-3)"
-                    : "var(--surface-1)",
-                cursor: "pointer",
-                border: "none",
-                color: "var(--island-text)",
-              }}
+              style={segmentStyle(settings.animationSpeed === s.key)}
             >
               {t(s.labelKey)}
             </button>
@@ -82,18 +82,50 @@ export default function InteractionSettings() {
         </div>
       </div>
 
-      <Toggle
-        dense
-        label={t("settings.interaction.wheel")}
-        value={settings.wheelEnabled}
-        onChange={(v) => updateSettings({ wheelEnabled: v })}
-      />
-      <Toggle
-        dense
-        label={t("settings.interaction.clickThrough")}
-        value={settings.clickThroughMinimal}
-        onChange={(v) => updateSettings({ clickThroughMinimal: v })}
-      />
+      {/* 全屏时隐藏：从「高级」页搬来 */}
+      <div className="flex items-start justify-between gap-3 pt-1">
+        <div className="min-w-0">
+          <div className="text-[12px]">{t("settings.advanced.hideOnFullscreen")}</div>
+        </div>
+        <div
+          className={`switch shrink-0${settings.hideOnFullscreen ? " active" : ""}`}
+          onClick={() => updateSettings({ hideOnFullscreen: !settings.hideOnFullscreen })}
+        />
+      </div>
+      {settings.hideOnFullscreen && (
+        <div>
+          <div className="text-[11px] opacity-60 mb-1.5">{t("settings.advanced.hideAnim")}</div>
+          <div className="flex items-center gap-1">
+            {FULLSCREEN_ANIMS.map((a) => (
+              <button
+                key={a.key}
+                onClick={() => updateSettings({ fullscreenHideAnim: a.key })}
+                className="flex-1 py-1.5 rounded-md text-[11px]"
+                style={segmentStyle(settings.fullscreenHideAnim === a.key)}
+              >
+                {t(a.labelKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 显示器：原「显示器」页并入本页 */}
+      <div className="space-y-2 pt-2" style={{ borderTop: "1px solid var(--border, rgba(0,0,0,0.08))" }}>
+        <h3 className="text-[13px] font-semibold opacity-90">{t("settings.monitor.title")}</h3>
+        <Toggle
+          dense
+          label={t("settings.monitor.multi")}
+          value={settings.multiMonitor}
+          onChange={(v) => updateSettings({ multiMonitor: v })}
+        />
+        <Toggle
+          dense
+          label={t("settings.monitor.dpi")}
+          value={settings.dpiAware}
+          onChange={(v) => updateSettings({ dpiAware: v })}
+        />
+      </div>
     </div>
   );
 }

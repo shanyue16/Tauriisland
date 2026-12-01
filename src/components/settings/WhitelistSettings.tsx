@@ -37,7 +37,17 @@ function fmtDur(ms?: number): string {
   return `　${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+/** 「歌曲」页：白名单 + 检测。接口配置已搬到「外部链接」页（见下方 MusicInterfacesSettings）。 */
 export default function WhitelistSettings() {
+  return <MusicSettings section="main" />;
+}
+
+/** 「外部链接」页里的 HTTP 歌词接口 / Now Playing / Stage API。 */
+export function MusicInterfacesSettings() {
+  return <MusicSettings section="interfaces" />;
+}
+
+function MusicSettings({ section }: { section: "main" | "interfaces" }) {
   const { settings, updateSettings } = useSettings();
   const { t } = useI18n();
   const list = settings.musicWhitelist ?? [];
@@ -158,6 +168,8 @@ export default function WhitelistSettings() {
 
   return (
     <div className="space-y-3">
+      {section === "main" && (
+        <>
       <h3 className="text-[13px] font-semibold mb-3 opacity-90">{t("settings.music.title")}</h3>
 
       {/* ① 播放器白名单 */}
@@ -265,6 +277,11 @@ export default function WhitelistSettings() {
         </button>
       </div>
 
+        </>
+      )}
+
+      {section === "interfaces" && (
+        <>
       {/* ④ 本地歌词接口（默认 Folia 32109） */}
       <div className="rounded-lg p-4 space-y-3" style={{ background: "var(--surface-1)" }}>
         <div className="flex items-center justify-between">
@@ -302,19 +319,6 @@ export default function WhitelistSettings() {
             onBlur={commitTimeout}
             className="text-[12px] px-2 py-1 rounded-md outline-none"
             style={{ ...FIELD_STYLE, width: 88 }}
-          />
-        </div>
-
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-[11px] opacity-80">{t("settings.music.wordByWord")}</div>
-            <div className="text-[10px] opacity-45 leading-relaxed mt-0.5">
-              {t("settings.music.wordByWordHint")}
-            </div>
-          </div>
-          <div
-            className={`switch shrink-0${settings.wordByWordEnabled ? " active" : ""}`}
-            onClick={() => updateSettings({ wordByWordEnabled: !settings.wordByWordEnabled })}
           />
         </div>
 
@@ -544,6 +548,8 @@ export default function WhitelistSettings() {
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }
