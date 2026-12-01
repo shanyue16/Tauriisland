@@ -4,7 +4,7 @@
 
 ## 用仓库自带脚本推送（推荐）
 
-`scripts\push-notification.ps1` 会自动读 `bridge.json` 里的端口和 Token，并用 **UTF-8 字节**发送正文。
+`scripts\push-notification.ps1` 会自动读 `bridge.json` 里的端口与 `bridge-token.txt` 里的 Token（旧版没有 Token 文件时回退到 `bridge.json`），并用 **UTF-8 字节**发送正文。
 
 这一步不是可选的：Windows PowerShell 5.1 会把**字符串** body 按 ISO-8859-1 编码，中文在离开本机之前就已经变成 `?`（0x3F），服务端无法还原。自带脚本绕开了这个坑，所以优先用它。
 
@@ -18,10 +18,13 @@
 所以两条路任选：**用 `pwsh` 跑原代码**，或者 **在 5.1 里把 JSON 转成 UTF-8 字节**（只改一行）：
 
 ```powershell
+$dir   = Join-Path $env:LOCALAPPDATA "Tauriisland"
+$cfg   = Get-Content "$dir\bridge.json" -Raw | ConvertFrom-Json
+$token = (Get-Content "$dir\bridge-token.txt" -Raw).Trim()   # 旧版可回退 $cfg.token
 $json  = @{ source="test"; app_name="测试脚本"; title="Hello"; body="这是一条测试通知"; ttl=60 } | ConvertTo-Json
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)   # ← 就这一行
-Invoke-RestMethod -Method Post -Uri "$($cfg.endpoint)/v1/notifications" `
-    -Headers @{ Authorization = "Bearer $($cfg.token)" } `
+Invoke-RestMethod -Method Post -Uri "$($cfg.endpoint)/tauriisland/notify" `
+    -Headers @{ Authorization = "Bearer $token" } `
     -ContentType "application/json; charset=utf-8" -Body $bytes
 ```
 
@@ -38,31 +41,41 @@ PowerShell 7 同样可用：`pwsh -File scripts\push-notification.ps1 -Title "He
 
 ## 启用方式
 
-1. 打开设置 → 通知 → 本地通知接口
+1. 打开设置 → 外部链接 → HTTP 回环桥
 2. 开启「启用 HTTP 回环桥」
-3. 记下端口（默认 32110）和 Token（每次启动轮换）
+3. 记下接口地址（默认 `http://127.0.0.1:32110/tauriisland/notify`）；Token 可在卡片里复制
+
+Token 第一次启用时生成，之后保存在 `%LOCALAPPDATA%\Tauriisland\bridge-token.txt`，**重启应用不会变化**。卡片上的「重新生成」会立刻换掉 Token：旧 Token 的下一次请求直接 401，正在监听的端口不变，内存里还没读走的桥接通知也不会丢。
 
 开启一次就会写进设置，**之后每次启动应用都会自动把桥拉起来**，不用再进设置页。上次用过的端口被占用时会自动往后顺延（最多 +10），以 `bridge.json` 里的 `port` 为准。
 
 ## 服务发现
 
-桥接信息存储在 `%LOCALAPPDATA%\Tauriisland\bridge.json`：
+运行中的桥会把实际端口写到 `%LOCALAPPDATA%\Tauriisland\bridge.json`（关闭桥或退出应用时删除）：
 
 ```json
 {
   "version": 1,
   "port": 32110,
-  "token": "uuid-token-here",
-  "endpoint": "http://127.0.0.1:32110"
+  "endpoint": "http://127.0.0.1:32110",
+  "token": "uuid-token-here"
 }
 ```
+
+这里的 `token` 只是副本；**权威值单独保存在 `bridge-token.txt`**（UTF-8 纯文本，一个 UUID）。脚本请优先读这个文件：
+
+```powershell
+$token = (Get-Content "$env:LOCALAPPDATA\Tauriisland\bridge-token.txt" -Raw).Trim()
+```
+
+两者同时存在时以 `bridge-token.txt` 为准 —— 重新生成 Token 时会同时更新两处，但 `bridge.json` 只在桥运行时存在。
 
 ## 接口规范
 
 ### 推送通知
 
 ```http
-POST /v1/notifications
+POST /tauriisland/notify
 Authorization: Bearer <token>
 Content-Type: application/json
 
@@ -75,6 +88,8 @@ Content-Type: application/json
   "idempotency_key": "build-12345"
 }
 ```
+
+`POST /v1/notifications` 是等价的旧路径（已有脚本继续可用），两条路径行为完全一致。
 
 字段说明：
 - `source`：来源标识（1-64 字符，仅允许 `[A-Za-z0-9._-]`）
@@ -147,8 +162,10 @@ GET /health
 ### PowerShell
 
 ```powershell
-$cfg = Get-Content "$env:LOCALAPPDATA\Tauriisland\bridge.json" -Raw | ConvertFrom-Json
-$headers = @{ Authorization = "Bearer $($cfg.token)" }
+$dir   = Join-Path $env:LOCALAPPDATA "Tauriisland"
+$cfg   = Get-Content "$dir\bridge.json" -Raw | ConvertFrom-Json
+$token = (Get-Content "$dir\bridge-token.txt" -Raw).Trim()
+$headers = @{ Authorization = "Bearer $token" }
 
 $body = @{
     source   = "test"
@@ -164,7 +181,7 @@ $body = @{
 # PowerShell 7（pwsh）默认就是 UTF-8，这行加上也无害。
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
 
-Invoke-RestMethod -Method Post -Uri "$($cfg.endpoint)/v1/notifications" `
+Invoke-RestMethod -Method Post -Uri "$($cfg.endpoint)/tauriisland/notify" `
     -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bytes
 ```
 
@@ -175,9 +192,11 @@ import json
 import os
 import urllib.request
 
-bridge_path = os.path.expandvars(r"%LOCALAPPDATA%\Tauriisland\bridge.json")
-with open(bridge_path) as f:
+root = os.path.expandvars(r"%LOCALAPPDATA%\Tauriisland")
+with open(os.path.join(root, "bridge.json")) as f:
     cfg = json.load(f)
+with open(os.path.join(root, "bridge-token.txt")) as f:
+    token = f.read().strip()
 
 data = json.dumps({
     "source": "python-script",
@@ -188,10 +207,10 @@ data = json.dumps({
 }).encode()
 
 req = urllib.request.Request(
-    f"{cfg['endpoint']}/v1/notifications",
+    f"{cfg['endpoint']}/tauriisland/notify",
     data=data,
     headers={
-        "Authorization": f"Bearer {cfg['token']}",
+        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json"
     },
     method="POST"
@@ -205,10 +224,12 @@ with urllib.request.urlopen(req) as resp:
 
 ```bash
 # 先读取配置
-PORT=$(jq -r .port "%LOCALAPPDATA%\Tauriisland\bridge.json")
-TOKEN=$(jq -r .token "%LOCALAPPDATA%\Tauriisland\bridge.json")
+ROOT="%LOCALAPPDATA%/Tauriisland"
+PORT=$(jq -r .port "$ROOT/bridge.json")
+# Token 权威来源是 bridge-token.txt；旧版没有该文件时退回 bridge.json
+TOKEN=$(cat "$ROOT/bridge-token.txt" 2>/dev/null || jq -r .token "$ROOT/bridge.json")
 
-curl -X POST "http://127.0.0.1:$PORT/v1/notifications" \
+curl -X POST "http://127.0.0.1:$PORT/tauriisland/notify" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -223,7 +244,8 @@ curl -X POST "http://127.0.0.1:$PORT/v1/notifications" \
 ## 安全说明
 
 - 服务只绑定 `127.0.0.1`，不暴露到网络
-- Token 每次启动轮换，关闭桥接后立即失效
+- Token 首次启用时生成并持久化，**重启应用不轮换**；只有删掉 `bridge-token.txt` 或点「重新生成」才换新值，旧 Token 下一次请求立即 401
+- 关闭桥接后端口不再监听，Token 文件保留（下次启用继续用同一个）
 - 请求必须携带正确的 `Authorization` 头：缺失或错误返回 `401`
 - `Host` 头必须是 `127.0.0.1:<端口>` 或 `localhost:<端口>`（挡 DNS rebinding），否则返回 `400`
 - 请求体上限 1 MiB；速率限制每个 source 10 请求/秒，突发上限 20，超出返回 `429`

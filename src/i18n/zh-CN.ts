@@ -148,7 +148,7 @@ export const zhCN: Dict = {
   "settings.music.stageHint":
     "从 Stage 客户端获取播放进度与歌词",
   "settings.music.token": "Token",
-  "settings.music.tokenPlaceholder": "在 Folia 的 Stage Mode 里复制",
+  "settings.music.tokenPlaceholder": "在 Stage 客户端里复制",
   "settings.music.stageRecent": "最近一次：{outcome}",
   "settings.music.stagePlaying": "Stage 在放：{track}",
   "settings.music.stageProgress": "进度：{position}",

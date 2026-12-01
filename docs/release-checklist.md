@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File scripts\reset-local-data.ps1 -Apply -Ke
 |---|---|
 | `%APPDATA%\com.tauriisland.app` | `settings.json`（全部设置与白名单）、日程数据 |
 | `%LOCALAPPDATA%\com.tauriisland.app` | WebView2 用户数据、缓存、`.cookies` |
-| `%LOCALAPPDATA%\Tauriisland` | `logs\`（启动日志、`memory.log`、`log-mode.txt`）、`bridge.json`、`bin\` 下的验证包 |
+| `%LOCALAPPDATA%\Tauriisland` | `logs\`（启动日志、`memory.log`、`log-mode.txt`）、`bridge.json`、`bridge-token.txt`、`bin\` 下的验证包 |
 
 ## 发版前的固定流程
 

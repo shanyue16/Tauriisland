@@ -141,7 +141,7 @@ export const en: Dict = {
   "settings.music.stage": "Stage API",
   "settings.music.stageHint": "Playback progress and lyrics from the Stage client",
   "settings.music.token": "Token",
-  "settings.music.tokenPlaceholder": "Copy from Folia's Stage Mode",
+  "settings.music.tokenPlaceholder": "Copy from the Stage client",
   "settings.music.stageRecent": "Latest: {outcome}",
   "settings.music.stagePlaying": "Stage reports: {track}",
   "settings.music.stageProgress": "Position: {position}",

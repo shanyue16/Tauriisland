@@ -173,7 +173,7 @@ export interface Settings {
    * 没填 token 时必然 401。
    */
   stageApiEnabled: boolean;
-  /** Stage API 的 Bearer token（在 Folia 的 Stage Mode 里复制）。只存在本地设置里。 */
+  /** Stage API 的 Bearer token（在 Stage 客户端里复制）。只存在本地设置里。 */
   stageApiToken: string;
   stageApiEndpoint: string;
   /** 单次请求超时（ms）。本机回环服务不该慢。 */

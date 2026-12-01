@@ -192,7 +192,9 @@ npm run tauri build
 
 ## HTTP 回环桥接入
 
-开启后，外部应用可以通过本机 HTTP 接口把通知推进岛里 —— 构建脚本、监控告警、自动化任务都能用。默认端口 `32110`，Token 每次启动轮换，只监听 `127.0.0.1`。
+开启后，外部应用可以通过本机 HTTP 接口把通知推进岛里 —— 构建脚本、监控告警、自动化任务都能用。默认端口 `32110`，只监听 `127.0.0.1`。
+
+Token 首次启用时生成，之后**保存在 `bridge-token.txt`，重启应用不再变化**；在设置 → 外部链接 →  HTTP 回环桥里可以复制或重新生成（重新生成后旧 Token 立即失效）。
 
 ```powershell
 # 前提：应用在运行，且设置里开过一次「启用 HTTP 回环桥」
@@ -200,9 +202,9 @@ powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
     -AppName "构建机器人" -Title "构建完成" -Body "18 个测试通过，耗时 12 秒。"
 ```
 
-三个接口：`POST /v1/notifications` 推送、`DELETE /v1/notifications/{id}` 撤回、`GET /health` 探活。
+三个接口：`POST /tauriisland/notify` 推送（`/v1/notifications` 保留为等价别名）、`DELETE /v1/notifications/{id}` 撤回、`GET /health` 探活。
 
-字段说明、`bridge.json` 服务发现、**中文被编码成问号**的排查、幂等键与 TTL、安全限制（Host 校验 / 速率限制 / 请求体上限），以及 PowerShell / Python / curl 三份完整示例，都在 **[HTTP 回环桥接入](docs/http-bridge.md)**。
+字段说明、`bridge.json` / `bridge-token.txt` 服务发现、**中文被编码成问号**的排查、幂等键与 TTL、安全限制（Host 校验 / 速率限制 / 请求体上限），以及 PowerShell / Python / curl 三份完整示例，都在 **[HTTP 回环桥接入](docs/http-bridge.md)**。
 
 ## 已知限制
 

@@ -3,8 +3,10 @@
   Push one notification to the running Tauriisland island over the local HTTP bridge.
 
 .DESCRIPTION
-  Reads port + token from %LOCALAPPDATA%\Tauriisland\bridge.json (written by the app
-  on every launch while the bridge is enabled), then POSTs to /v1/notifications.
+  Reads the port from %LOCALAPPDATA%\Tauriisland\bridge.json (written by the app
+  while the bridge is running) and the token from %LOCALAPPDATA%\Tauriisland\
+  bridge-token.txt (persisted across restarts; falls back to bridge.json for an
+  older app build), then POSTs to /tauriisland/notify.
 
   Encoding is the whole point of this script: Windows PowerShell 5.1 encodes a
   *string* HTTP body as ISO-8859-1, so every non-ASCII character is already turned
@@ -58,17 +60,27 @@ param(
 $ErrorActionPreference = "Stop"
 
 $bridgePath = Join-Path $env:LOCALAPPDATA "Tauriisland\bridge.json"
+$tokenPath  = Join-Path $env:LOCALAPPDATA "Tauriisland\bridge-token.txt"
 if (-not (Test-Path -LiteralPath $bridgePath)) {
   throw "bridge.json not found at $bridgePath - open the island settings, enable 'HTTP bridge', and make sure the app is running."
 }
 
 $bridge = Get-Content -LiteralPath $bridgePath -Raw | ConvertFrom-Json
 $endpoint = if ($bridge.endpoint) { [string]$bridge.endpoint } else { "http://127.0.0.1:$($bridge.port)" }
-$url = "$endpoint/v1/notifications"
+
+# The token file is authoritative and survives restarts; bridge.json only carries a
+# mirror while the bridge is running (and is deleted on shutdown).
+$token = ""
+if (Test-Path -LiteralPath $tokenPath) {
+  $token = (Get-Content -LiteralPath $tokenPath -Raw).Trim()
+}
+if (-not $token) { $token = [string]$bridge.token }
+
+$url = "$endpoint/tauriisland/notify"
 
 if ($DryRun) {
   "endpoint : $endpoint"
-  "token    : $($bridge.token)"
+  "token    : $token"
   "target   : $url"
   return
 }
@@ -102,7 +114,7 @@ if ($Icon) {
 $json = $payload | ConvertTo-Json -Compress
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
 
-$headers = @{ Authorization = "Bearer $($bridge.token)" }
+$headers = @{ Authorization = "Bearer $token" }
 
 try {
   $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $headers `
