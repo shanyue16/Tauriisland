@@ -79,7 +79,7 @@
 - 读取 Windows 通知中心（解析本机通知数据库）并列表展示
 - 新通知到达时短暂展开胶囊提醒，**悬停时不自动收起**；可单独关闭提醒只留列表
 - 可配置"不读取的应用"黑名单，把不想看到的应用排除掉
-- 可整体关闭**系统通知推送**（关掉后仍会在岛内提醒，只是不再向 Windows 通知中心发）
+- 可整体关闭**系统通知推送**（关掉后仍会在岛内提醒，只是不再向 Windows 通知中心发；HTTP 回环桥里显式 `system_notification: true` 的请求不受这个开关限制）
 - 可发送测试通知（用于确认提醒链路是否正常）
 - 长文本可点击展开全文；本轮"清除"只影响列表显示，**不会删除系统通知中心里的通知**
 - **HTTP 回环桥**：外部应用可通过本地 HTTP 接口推送通知到岛（详见[接入说明](docs/http-bridge.md)）
@@ -200,12 +200,12 @@ Token 首次启用时生成，之后**保存在 `bridge-token.txt`，重启应�
 # 前提：应用在运行，且设置里开过一次「启用 HTTP 回环桥」
 powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
     -AppName "构建机器人" -Title "构建完成" -Body "18 个测试通过，耗时 12 秒。"
-# 只留在岛内、不进 Windows 通知中心：加 -NoSystemNotification
+# 额外弹 Windows 通知（不受岛内「发送通知」开关限制）：加 -SystemNotification
 ```
 
 三个接口：`POST /tauriisland/notify` 推送（`/v1/notifications` 保留为等价别名）、`DELETE /v1/notifications/{id}` 撤回、`GET /health` 探活。
 
-推送请求体可带 `system_notification`（布尔，默认 `true`）：传 `false` 时这条通知只做岛内提醒，不再向 Windows 通知中心推送 toast；要真正弹出系统通知，还需打开设置里的「通知 → 发送通知」。
+推送请求体可带可选字段 `system_notification`（布尔，默认 `false`）：不传或传 `false` 时只做岛内提醒，不进 Windows 通知中心；传 `true` 时直接弹系统通知，**不受设置里「通知 → 发送通知」总开关限制**（这是调用方显式点名要的系统通知，与全局开关不是一层语义）。
 
 字段说明、`bridge.json` / `bridge-token.txt` 服务发现、**中文被编码成问号**的排查、幂等键与 TTL、安全限制（Host 校验 / 速率限制 / 请求体上限），以及 PowerShell / Python / curl 三份完整示例，都在 **[HTTP 回环桥接入](docs/http-bridge.md)**。
 

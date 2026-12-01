@@ -43,6 +43,20 @@ export interface NotifyOptions {
  */
 export async function sendNotification(opts: NotifyOptions): Promise<boolean> {
   if (!useSettings.getState().settings.systemNotification) return false;
+  return deliver(opts);
+}
+
+/**
+ * 跳过「发送通知」总开关直接发一条系统通知。
+ *
+ * 只给 HTTP 回环桥用：请求体显式带 `system_notification: true` 时，调用方已经
+ * 点名要这条系统通知，它和设置页里的全局开关不是同一层语义，因此不能再被总开关拦下。
+ */
+export async function sendNotificationUnchecked(opts: NotifyOptions): Promise<boolean> {
+  return deliver(opts);
+}
+
+async function deliver(opts: NotifyOptions): Promise<boolean> {
   try {
     await invoke("send_notification", {
       title: opts.title,

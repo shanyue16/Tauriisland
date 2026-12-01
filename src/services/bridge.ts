@@ -2,7 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { NotificationItem, RawNotificationItem } from '../types/notification';
 import { fromRaw } from '../types/notification';
 import { useIncomingNotifications } from '../stores/incomingNotifications';
-import { sendNotification } from './notify';
+import { sendNotificationUnchecked } from './notify';
 
 /**
  * 把桥事件 payload 规整成前端 `NotificationItem`。
@@ -50,8 +50,8 @@ function normalizeBridgeItem(raw: unknown): NotificationItem | null {
  *
  * 监听四个事件：
  * - `notifications://incoming`：新通知到达（返回新条目，供调用 showAlert）
- * - `notifications://system-notify`：同一条新通知是否还要进 Windows 系统通知中心
- *   （请求体 `system_notification: false` 时不发；发送本身仍受设置总开关约束）
+ * - `notifications://system-notify`：请求体显式 `system_notification: true` 时，
+ *   额外进 Windows 系统通知中心（不受「通知 → 发送通知」总开关限制）
  * - `notifications://updated`：幂等覆盖更新（不触发提醒）
  * - `notifications://withdrawn`：通知被撤回（DELETE 或 ttl 到期）
  *
@@ -81,14 +81,15 @@ export function listenBridge(onNew?: (item: NotificationItem) => void): () => vo
     })
   );
 
-  // 系统通知：后端只负责说「这条要弹系统通知」，是否真的弹由这里决定 ——
-  // `sendNotification()` 内部会检查「通知 → 发送通知」总开关，关着就直接返回。
+  // 系统通知：后端只在请求显式 `system_notification: true` 时才 emit 这个事件。
+  // 这里用 `sendNotificationUnchecked()`：它是调用方点名要的 toast，
+  // 不再经过设置页「通知 → 发送通知」总开关。
   unlisteners.push(
     listen<{ title?: unknown; body?: unknown }>('notifications://system-notify', (event) => {
       const title = typeof event.payload?.title === 'string' ? event.payload.title : '';
       if (!title.trim()) return;
       const body = typeof event.payload?.body === 'string' ? event.payload.body : undefined;
-      void sendNotification({ title, body });
+      void sendNotificationUnchecked({ title, body });
     })
   );
 

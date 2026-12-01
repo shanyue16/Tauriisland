@@ -35,7 +35,7 @@ Invoke-RestMethod -Method Post -Uri "$($cfg.endpoint)/tauriisland/notify" `
 powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
     -AppName "构建机器人" -Title "构建完成" -Body "18 个测试通过，耗时 12 秒。"
 # 可选：-Ttl 30（秒后自动撤回）、-IdempotencyKey build-42（同键复用同一条）、
-#       -NoSystemNotification（只留在岛内，不推 Windows 通知中心）、-DryRun（只看 endpoint/token）
+#       -SystemNotification（额外弹 Windows 通知，不受岛内「发送通知」开关限制）、-DryRun（只看 endpoint/token）
 ```
 
 PowerShell 7 同样可用：`pwsh -File scripts\push-notification.ps1 -Title "Hello"`。
@@ -87,7 +87,7 @@ Content-Type: application/json
   "body": "项目 Tauriisland 构建成功，耗时 2m 30s",
   "ttl": 3600,
   "idempotency_key": "build-12345",
-  "system_notification": false
+  "system_notification": true
 }
 ```
 
@@ -102,15 +102,15 @@ Content-Type: application/json
 - `idempotency_key`：幂等键（≤128 字符，同 source 下重复提交会覆盖而非新增）
 - `action_url`：点击后打开的 URL（仅允许 `https://`）
 - `created_at`：创建时间（Unix 秒，默认当前时间）
-- `system_notification`：**是否同时向 Windows 通知中心推送一条 toast**，默认 `true`。
-  显式传 `false` 时这条通知只出现在岛内（适合高频脚本、构建日志）；真正弹出还要求
-  设置页「通知 → 发送通知」处于打开状态，关着时只做岛内提醒。幂等覆盖（`updated`）
-  不会重复弹系统通知。
+- `system_notification`：**可选**，是否额外向 Windows 通知中心推送一条 toast，默认 `false`。
+  不传或传 `false` 时这条通知只出现在岛内（适合高频脚本、构建日志）；传 `true` 时直接弹系统通知，
+  **不受设置页「通知 → 发送通知」总开关限制**（请求显式点名要系统通知，与全局开关不是同一层语义）。
+  幂等覆盖（`updated`）不会重复弹系统通知。
 - `icon`：**可选应用图标**，必须是 data URL（`data:image/png;base64,…`、`jpeg`、`webp`），
   ≤64000 字符；有图标时画在提醒里**蓝色竖线的左侧**（32×32）。**不接受 http(s) URL** ——
   岛不会为了一条通知去访问网络。空串等于没有图标。建议先把图缩到 128×128 再 base64。
   仓库脚本可以直接传文件：`-Icon .\assets\icon.png`（按扩展名自动定 MIME），
-  只发岛内则加 `-NoSystemNotification`。
+  要同时弹系统通知则加 `-SystemNotification`。
 
 成功返回 `201`：
 

@@ -8,9 +8,10 @@
   bridge-token.txt (persisted across restarts; falls back to bridge.json for an
   older app build), then POSTs to /tauriisland/notify.
 
-  By default the pushed notification also goes to the Windows notification center
-  (request body system_notification = true; the island's "System notifications"
-  setting still has to be on). Pass -NoSystemNotification for island-only alerts.
+  By default the pushed notification stays inside the island (request body omits
+  system_notification, which defaults to false). Pass -SystemNotification to also
+  show a Windows toast; that toast is sent regardless of the island's "System
+  notifications" setting, because the request explicitly asks for it.
 
   Encoding is the whole point of this script: Windows PowerShell 5.1 encodes a
   *string* HTTP body as ISO-8859-1, so every non-ASCII character is already turned
@@ -33,9 +34,9 @@
       -AppName "Build bot" -Title "Build finished" -Icon .\assets\icon.png
 
 .EXAMPLE
-  # Island-only: skip the Windows notification center for this push.
+  # Also show a Windows toast (not affected by the island's System notifications setting).
   powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
-      -Title "Build finished" -NoSystemNotification
+      -Title "Build finished" -SystemNotification
 #>
 [CmdletBinding()]
 param(
@@ -62,9 +63,10 @@ param(
   # because the island never fetches remote images. Keep it small (<= ~128x128).
   [string]$Icon = "",
 
-  # Island-only: do not push this notification to the Windows notification center
-  # (request body system_notification = false). The island alert is unaffected.
-  [switch]$NoSystemNotification,
+  # Also push this notification to the Windows notification center (request body
+  # system_notification = true). Explicit opt-in: bypasses the island's own
+  # "System notifications" setting. The island alert is sent either way.
+  [switch]$SystemNotification,
 
   # Print the resolved endpoint and exit without sending anything.
   [switch]$DryRun
@@ -106,7 +108,7 @@ $payload = @{
   ttl      = $Ttl
 }
 if ($IdempotencyKey) { $payload["idempotency_key"] = $IdempotencyKey }
-if ($NoSystemNotification) { $payload["system_notification"] = $false }
+if ($SystemNotification) { $payload["system_notification"] = $true }
 
 # Optional icon: read the file and inline it as a data URL. The bridge only accepts
 # data: URLs (it never fetches the network), so base64 is the only way in.
