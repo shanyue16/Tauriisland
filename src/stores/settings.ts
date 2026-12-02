@@ -124,6 +124,22 @@ function normalizeBlacklist(value: unknown): string[] {
 }
 
 /**
+ * 显示器 key 列表规范化。
+ *
+ * 缺失 / 非数组 → 空数组（= 跟随当前显示器，与旧行为一致）；最多保留 8 台。
+ * key 本身不做格式校验 —— 显示器名字里可能有中文、空格，按原样保存，
+ * 枚举不到的那一项由设置页在下次打开时剔除。
+ */
+function normalizeMonitorKeys(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const list = value
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0);
+  return [...new Set(list)].slice(0, 8);
+}
+
+/**
  * 通知保留期允许的取值（天）。0 = 永久。
  *
  * 与设置页下拉的选项一一对应，**不在表内的值会被吸附到最近的合法值**：
@@ -336,6 +352,7 @@ function normalizeSettings(raw: unknown): Settings {
     memoryMonitorIntervalMs: memoryInterval(r.memoryMonitorIntervalMs, d.memoryMonitorIntervalMs),
     // 显示器
     multiMonitor: bool(r.multiMonitor, d.multiMonitor),
+    monitorKeys: normalizeMonitorKeys(r.monitorKeys),
     dpiAware: bool(r.dpiAware, d.dpiAware),
     // 天气
     weatherCity: str(r.weatherCity, d.weatherCity),

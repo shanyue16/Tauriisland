@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSettings } from "../../stores/settings";
 import { useI18n } from "../../languages";
 import type { IslandStyle, HorizontalPosition } from "../../types";
 import { THEME_PRESETS } from "../../types";
+import { listMonitors, type MonitorInfo } from "../../services/monitors";
 import Section from "./Section";
 import Toggle from "./Toggle";
 
@@ -64,6 +65,40 @@ export default function PositionSettings() {
 
   const shownX = draftX ?? settings.offsetX;
   const shownY = draftY ?? settings.offsetY;
+
+  // 显示器列表（多显示器多选）。只在「多显示器支持」打开时枚举 —— 失败返回空数组，
+  // 页面降级成一行「无法枚举显示器」，不影响其余位置设置。
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [monitorsLoaded, setMonitorsLoaded] = useState(false);
+
+  useEffect(() => {
+    if (!settings.multiMonitor) return;
+    let alive = true;
+    void listMonitors().then((list) => {
+      if (!alive) return;
+      setMonitors(list);
+      setMonitorsLoaded(true);
+      // 拔掉的显示器 key 在列表里匹配不到 → 自动剔除（验收要求：回落成空数组/跟随当前）。
+      const known = new Set(list.map((m) => m.key));
+      const kept = settings.monitorKeys.filter((k) => known.has(k));
+      if (kept.length !== settings.monitorKeys.length) {
+        updateSettings({ monitorKeys: kept });
+      }
+    });
+    return () => {
+      alive = false;
+    };
+    // 只在「多显示器支持」开关变化时重新枚举；勾选本身不需要重新枚举。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.multiMonitor]);
+
+  /** 点一行切换选中；顺序即选择顺序（岛摆第一台选中的显示器上）。 */
+  const toggleMonitor = (key: string) => {
+    const next = settings.monitorKeys.includes(key)
+      ? settings.monitorKeys.filter((k) => k !== key)
+      : [...settings.monitorKeys, key];
+    updateSettings({ monitorKeys: next });
+  };
 
   /** 把位置相关的两项一起复位；顺手清掉未提交的草稿，否则松手时会把旧草稿写回去 */
   const resetOffsets = () => {
@@ -195,6 +230,47 @@ export default function PositionSettings() {
           value={settings.multiMonitor}
           onChange={(v) => updateSettings({ multiMonitor: v })}
         />
+        {/* 多显示器多选：打开「多显示器支持」后列出所有显示器，勾选岛显示在哪台（可多选）。
+            不勾 = 跟随当前显示器；勾了则岛摆在第一台选中的那台上（「只控制显示位置」）。 */}
+        {settings.multiMonitor && (
+          <div className="space-y-1.5 pt-1">
+            <div className="text-[11px] opacity-60">{t("settings.position.monitors")}</div>
+            {monitors.length === 0 && monitorsLoaded ? (
+              <div className="text-[11px] opacity-45">{t("settings.position.monitorsEmpty")}</div>
+            ) : (
+              monitors.map((m) => {
+                const selected = settings.monitorKeys.includes(m.key);
+                const logicalW = Math.round(m.width / (m.scaleFactor || 1));
+                const logicalH = Math.round(m.height / (m.scaleFactor || 1));
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => toggleMonitor(m.key)}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[11px] transition-all"
+                    style={{
+                      background: selected ? theme.cardBg : "transparent",
+                      border: `1px solid ${theme.border}`,
+                      borderLeft: `2px solid ${selected ? theme.text : "transparent"}`,
+                      color: theme.text,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <span className="flex-1 truncate">{m.name}</span>
+                    <span className="tabular-nums opacity-50">
+                      {logicalW}×{logicalH}
+                    </span>
+                    {m.primary && (
+                      <span className="opacity-45 shrink-0">{t("settings.position.monitorsPrimary")}</span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+            <div className="text-[10px] opacity-45 leading-relaxed">{t("settings.position.monitorsHint")}</div>
+          </div>
+        )}
         <Toggle
           dense
           label={t("settings.monitor.dpi")}

@@ -21,4 +21,8 @@ export const position: Dict = {
   "settings.position.dockedHint": "贴边挂角形态贴住屏幕顶边，不受垂直微调影响（该项对它无效）",
   "settings.position.reset": "微调归零",
   "settings.position.sectionOffset": "偏移微调",
+  "settings.position.monitors": "显示的显示器",
+  "settings.position.monitorsHint": "不选 = 跟随岛当前所在的显示器；选中后岛摆在第一台选中的显示器上",
+  "settings.position.monitorsEmpty": "无法枚举显示器",
+  "settings.position.monitorsPrimary": "主屏",
 };

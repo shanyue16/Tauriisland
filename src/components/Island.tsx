@@ -15,6 +15,7 @@ import NotificationPage from "../pages/NotificationPage";
 import NotificationAlert from "./NotificationAlert";
 import IslandTooltip from "./IslandTooltip";
 import { fetchNotifications } from "../services/notifications";
+import { listMonitors, monitorRect, type MonitorInfo } from "../services/monitors";
 import { listenBridge } from "../services/bridge";
 import { isBlacklisted, type NotificationItem } from "../types/notification";
 import type { Occurrence } from "../types/schedule";
@@ -270,6 +271,34 @@ export default function Island() {
   const revealHoldRef = useRef(false);
   /** 本轮唤起动画的起点时间，用来判断形变是否已经跑完 */
   const revealAtRef = useRef(0);
+
+  /**
+   * 显示器列表（多显示器多选）。
+   *
+   * 空数组 + `monitorKeys` 为空 = 沿用旧行为：按 `window.screen` 摆，跟随岛所在显示器。
+   * 只有用户勾了显示器才会改变摆放基准（见 getTargetPos）。
+   */
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  useEffect(() => {
+    let disposed = false;
+    void listMonitors().then((list) => {
+      if (disposed) return;
+      setMonitors(list);
+      // 显示器拔掉后自动回落：剔除当前已不存在的 key（枚举失败时 list 为空，保持原样）。
+      if (list.length === 0) return;
+      const { monitorKeys } = useSettings.getState().settings;
+      const known = new Set(list.map((m) => m.key));
+      const kept = monitorKeys.filter((k) => known.has(k));
+      if (kept.length !== monitorKeys.length) {
+        useSettings.getState().updateSettings({ monitorKeys: kept });
+      }
+    });
+    return () => {
+      disposed = true;
+    };
+    // monitorKeys / multiMonitor 变化时重取一次：设置页可能刚把失效的 key 剔除、
+    // 或用户新勾了一台。用 join 当依赖避免数组换引用就重跑。
+  }, [(settings.monitorKeys ?? []).join("|"), settings.multiMonitor]);
 
   // 把隐藏模式同步给 Rust 检测线程。off 时不轮询；启动也跑一次覆盖静态默认值。
   useEffect(() => {
@@ -602,7 +631,16 @@ export default function Island() {
   // 计算目标位置
   const getTargetPos = useCallback(
     (w: number, h: number, fsHidden: boolean) => {
-      const screenW = window.screen.width;
+      // 多显示器多选：勾了显示器就以「第一台选中的显示器」为摆放基准（逻辑像素矩形，
+      // 副屏在主屏左边/上边时原点为负）；没勾则沿用 window.screen，行为与旧版一致。
+      const selectedKey = settings.multiMonitor
+        ? settings.monitorKeys.find((key) => monitors.some((m) => m.key === key))
+        : undefined;
+      const selected = selectedKey ? monitors.find((m) => m.key === selectedKey) : undefined;
+      const mon = selected
+        ? monitorRect(selected)
+        : { x: 0, y: 0, width: window.screen.width, height: window.screen.height };
+      const screenW = mon.width;
       // 悬浮：顶部留 8px。
       // 贴边挂角：**岛体**顶边必须与屏幕顶边齐平（用户反馈"最上的边与桌面有一定距离"）。
       //   注意展开态/最大态/通知提醒的窗口四周带 SHADOW_PAD 留白，此时窗口要整体上移
@@ -623,24 +661,25 @@ export default function Island() {
       // 条状隐藏 / 贴边完全隐藏都贴着屏幕顶边：悬浮样式原本的 8px 偏移会在条与
       // 屏幕上沿之间留一条缝，隐藏时强制 y=0（展开时随尺寸动画一起补回正常位置）。
       const flushToTop = stripConcealed || fullDockedConcealed;
+      // 所有纵向位置都叠加显示器顶边 mon.y —— 副屏在主屏上方时 mon.y 为负。
       const y = flushToTop
-        ? 0
+        ? mon.y
         : settings.style === "docked"
           ? expandedGeometry
-            ? -SHADOW_PAD
-            : 0
-          : 8 + settings.offsetY - (expandedGeometry ? expandTopInset : 0);
+            ? mon.y - SHADOW_PAD
+            : mon.y
+          : mon.y + 8 + settings.offsetY - (expandedGeometry ? expandTopInset : 0);
       let x: number;
       switch (settings.horizontalPosition as HorizontalPosition) {
         case "left":
-          x = 16;
+          x = mon.x + 16;
           break;
         case "right":
-          x = screenW - w - 16;
+          x = mon.x + screenW - w - 16;
           break;
         case "center":
         default:
-          x = (screenW - w) / 2;
+          x = mon.x + (screenW - w) / 2;
       }
       // 全屏收拢：把窗口整体挪到屏幕上方（h + 16 保证连水平微调一起也整块出去）。
       // 窗口在动画跑完前一直留着，到位后由 Rust 的 commit_fullscreen_hide 真正 hide。
@@ -650,12 +689,12 @@ export default function Island() {
       // 淡出等于不存在）。行程压到一屏窗口高之后，滑动与淡出才都看得见。
       // 真正保证"看不见"的是 opacity → 0，位置只是配合它，所以行程取小是安全的。
       if (fsHidden) {
-        return { x: x + settings.offsetX, y: -(h + 16) };
+        return { x: x + settings.offsetX, y: mon.y - (h + 16) };
       }
       // 水平微调：两种形态都生效（"贴边"只管顶边，不限制水平）
       return { x: x + settings.offsetX, y };
     },
-    [settings.style, settings.horizontalPosition, settings.offsetX, settings.offsetY, state, alertActive, fsSlide, stripConcealed, fullDockedConcealed]
+    [settings.multiMonitor, settings.style, settings.horizontalPosition, settings.offsetX, settings.offsetY, settings.monitorKeys, monitors, state, alertActive, fsSlide, stripConcealed, fullDockedConcealed]
   );
 
   // ====== 关键：带平滑动画的 OS 窗口尺寸/位置过渡 ======

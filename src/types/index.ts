@@ -133,6 +133,14 @@ export interface Settings {
 
   // 显示器
   multiMonitor: boolean;
+  /**
+   * 岛显示在哪些显示器上（`list_monitors` 的 key，多选）。
+   *
+   * 空数组 = 保持原有行为（跟随岛当前所在/主显示器）；非空 = 岛摆在选中的
+   * 第一台显示器上。key 由「名字@宽x高+x,y」拼成，拔掉显示器后前端会把
+   * 匹配不到的 key 自动剔除（回落成空数组）。
+   */
+  monitorKeys: string[];
   dpiAware: boolean;
 
   // 天气
@@ -346,6 +354,7 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryMonitorIntervalMs: 2000,
 
   multiMonitor: false,
+  monitorKeys: [],
   dpiAware: true,
 
   weatherCity: "",

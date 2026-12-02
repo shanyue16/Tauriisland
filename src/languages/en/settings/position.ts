@@ -21,4 +21,8 @@ export const position: Dict = {
   "settings.position.dockedHint": "Docked mode pins to the top edge, so vertical offset has no effect",
   "settings.position.reset": "Reset offsets",
   "settings.position.sectionOffset": "Fine tune",
+  "settings.position.monitors": "Monitors",
+  "settings.position.monitorsHint": "None selected = follow the island's current monitor; with a selection the island sits on the first selected monitor",
+  "settings.position.monitorsEmpty": "Unable to list monitors",
+  "settings.position.monitorsPrimary": "Primary",
 };

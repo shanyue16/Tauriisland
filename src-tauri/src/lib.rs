@@ -98,6 +98,77 @@ async fn seek_music(position: f64, whitelist: Option<Vec<String>>) -> Result<(),
     .map_err(|e| format!("spawn_blocking: {}", e))?
 }
 
+/// 一台显示器（`list_monitors` 下发，「位置」页多显示器多选用）。
+///
+/// `key` 用「名字@宽x高+x,y」拼出来，**不用系统句柄** —— 句柄每次启动都会变，
+/// 存进设置里下次就对不上；名字 + 分辨率 + 位置三者一起才稳定（同型号双屏靠位置区分）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MonitorInfo {
+    key: String,
+    name: String,
+    /// 物理坐标（虚拟桌面坐标系，可能为负 —— 副屏在主屏左边/上边时）
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+    primary: bool,
+}
+
+fn monitor_key(name: &str, w: u32, h: u32, x: i32, y: i32) -> String {
+    format!("{name}@{w}x{h}+{x},{y}")
+}
+
+/// 枚举显示器。前端「位置 → 多显示器支持」打开后用它渲染复选列表。
+#[tauri::command]
+async fn list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Err("主窗口不存在".to_string());
+    };
+    let primary_key = window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| {
+            let size = m.size();
+            let pos = m.position();
+            monitor_key(
+                &m.name().cloned().unwrap_or_default(),
+                size.width,
+                size.height,
+                pos.x,
+                pos.y,
+            )
+        });
+    let monitors = window
+        .available_monitors()
+        .map_err(|e| format!("枚举显示器失败: {e}"))?;
+    Ok(monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let size = m.size();
+            let pos = m.position();
+            let name = m
+                .name()
+                .cloned()
+                .unwrap_or_else(|| format!("显示器 {}", i + 1));
+            let key = monitor_key(&name, size.width, size.height, pos.x, pos.y);
+            MonitorInfo {
+                primary: primary_key.as_deref() == Some(key.as_str()),
+                key,
+                name,
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+                scale_factor: m.scale_factor(),
+            }
+        })
+        .collect())
+}
+
 /// 最小态隐藏模式：off / full / strip。
 ///
 /// 只改 Rust 侧的轮询开关，不做窗口操作 —— 隐藏与唤起的表现都由前端渲染。
@@ -552,6 +623,7 @@ pub fn run() {
             get_music,
             control_music,
             seek_music,
+            list_monitors,
             set_minimal_hidden_mode,
             set_island_click_through,
             sidecar_status,
