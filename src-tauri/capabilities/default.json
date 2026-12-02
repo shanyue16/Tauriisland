@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "default permissions for tauriisland",
+  "description": "default permissions for tauriisland（island-* 是多显示器下镜像岛窗口，需要与主岛相同的 store/http/window/event 权限）",
   "windows": [
     "main",
-    "settings"
+    "settings",
+    "island-*"
   ],
   "permissions": [
     "core:default",

@@ -112,7 +112,7 @@ fn create_secondary(app: &AppHandle, index: usize, key: &str) -> Result<(), Stri
     let show_now = !crate::fullscreen::is_hiding() && !crate::hotkeys::is_manual_hidden();
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title("Tauriisland")
-        .inner_size(220.0, 48.0)
+        .inner_size(220.0, 56.0)
         .resizable(false)
         .decorations(false)
         .transparent(true)
@@ -123,6 +123,8 @@ fn create_secondary(app: &AppHandle, index: usize, key: &str) -> Result<(), Stri
         .visible(false)
         .min_inner_size(100.0, 20.0)
         .max_inner_size(600.0, 320.0)
+        // 必须与 tauri.conf.json 的 additionalBrowserArgs 保持一致：WebView2 的浏览器进程是
+        // 按 user-data-dir 共享的，两处参数不一致时第二个 webview 会创建失败（0x8007139F）。
         .additional_browser_args(
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
              --autoplay-policy=no-user-gesture-required",
@@ -130,9 +132,10 @@ fn create_secondary(app: &AppHandle, index: usize, key: &str) -> Result<(), Stri
         .build()
         .map_err(|e| format!("创建 {label} 失败: {e}"))?;
 
-    // 物理像素摆放；尺寸交给前端（它会按设置再调整一次），这里先给个初始值。
+    // 物理像素摆放；尺寸交给前端（它会按设置再调整一次），这里先给最小态的尺寸，
+    // 避免窗口先以错误高度出现、前端再补一刀造成一闪。
     let _ = window.set_position(pos);
-    let _ = window.set_size(LogicalSize::new(220.0, 48.0));
+    let _ = window.set_size(LogicalSize::new(220.0, 56.0));
     if show_now {
         let _ = window.show();
     }
