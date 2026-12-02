@@ -8,6 +8,7 @@
 
 import { create } from "zustand";
 import { createDiskChannel } from "./disk";
+import { broadcastIslandsSync } from "../services/islands";
 import type {
   CalendarEvent,
   EventDraft,
@@ -33,6 +34,9 @@ const disk = createDiskChannel<CalendarEvent[]>(STORE_FILE, STORE_KEY);
 
 function persist(events: CalendarEvent[]) {
   disk.write(events);
+  // 同一份日程可能同时被多个岛窗口使用（提醒调度、设置页日历）：写完广播出去，
+  // 别的窗口直接套用这份数据，不用等它下次读盘。
+  void broadcastIslandsSync("schedule", JSON.stringify(events));
 }
 
 function genId(): string {
@@ -87,6 +91,13 @@ export interface ScheduleStore {
 
   /** 导入 upsert：uid 命中则更新，否则新增 */
   upsertImported: (incoming: CalendarEvent[]) => { added: number; updated: number };
+
+  /**
+   * 收到别的岛广播来的整份日程（`islands://sync` topic=schedule）。
+   *
+   * 只更新内存、不再写盘 —— 发起方已经落过盘；两边都写会互相覆盖。
+   */
+  applyRemote: (raw: Partial<CalendarEvent>[]) => void;
 
   occurrencesInRange: (from: Date, to: Date) => Occurrence[];
   eventsOnDate: (date: Date) => Occurrence[];
@@ -202,6 +213,13 @@ export const useScheduleStore = create<ScheduleStore>((set, get) => ({
     set({ events: next });
     persist(next);
     return { added, updated };
+  },
+
+  applyRemote: (raw) => {
+    const events = raw
+      .map((item) => normalizeEvent(item))
+      .filter((item): item is CalendarEvent => item !== null);
+    set({ events, loaded: true });
   },
 
   occurrencesInRange: (from, to) => {

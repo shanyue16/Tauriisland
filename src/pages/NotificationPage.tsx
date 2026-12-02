@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useNotifications, formatRelativeTime } from "../hooks/useNotifications";
 import { useSettings } from "../stores/settings";
+import { useClearedNotifications } from "../stores/notificationCleared";
 import { useI18n } from "../languages";
 import { useInnerScroll } from "../hooks/useInnerScroll";
 import { lineClampStyle } from "../utils/text";
@@ -79,8 +80,13 @@ export default function NotificationPage({ visible = true }: NotificationPagePro
 
   /** 展开正文的那条通知 id（长消息默认只显示 2 行，需要能看全） */
   const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
-  /** 本会话内手动清掉的通知 id（仅隐藏本页显示，不动系统通知中心） */
-  const [cleared, setCleared] = useState<Set<number>>(() => new Set());
+  /**
+   * 本会话内手动清掉的通知 id —— 放在共享 store 里而不是组件 state：
+   * 多显示器时在任意一块岛里点「清空」，另一块屏的历史列表也要同步空掉。
+   */
+  const clearedIds = useClearedNotifications((s) => s.cleared);
+  const clearNotifications = useClearedNotifications((s) => s.clear);
+  const cleared = useMemo(() => new Set(clearedIds), [clearedIds]);
   /** 列表已滚下去 → 右下角浮出「返回顶部」按钮 */
   const [showBackToTop, setShowBackToTop] = useState(false);
 
@@ -150,7 +156,7 @@ export default function NotificationPage({ visible = true }: NotificationPagePro
         </span>
         <button
           type="button"
-          onClick={() => setCleared(new Set(allItems.map((it) => it.id)))}
+          onClick={() => clearNotifications(allItems.map((it) => it.id))}
           className="text-[10px] cursor-pointer"
           style={{
             background: "none",

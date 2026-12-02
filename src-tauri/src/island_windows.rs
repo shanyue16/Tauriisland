@@ -210,16 +210,6 @@ pub fn hide_all(app: &AppHandle) {
     }
 }
 
-/// 全部显示并恢复置顶（hide→show 后层叠顺序不保证还原）。
-pub fn show_all(app: &AppHandle) {
-    for label in island_labels(app) {
-        if let Some(window) = app.get_webview_window(&label) {
-            let _ = window.show();
-            let _ = window.set_always_on_top(true);
-        }
-    }
-}
-
 /// 托盘「显示灵动岛」用：只补显示已经存在的镜像窗口。
 pub fn show_secondaries(app: &AppHandle) {
     for label in island_labels(app) {

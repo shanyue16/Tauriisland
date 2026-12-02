@@ -84,6 +84,10 @@ export default function PositionSettings() {
       if (kept.length !== settings.monitorKeys.length) {
         updateSettings({ monitorKeys: kept });
       }
+      // 主岛指定的显示器被拔掉时同样回落成「跟随当前显示器」。
+      if (settings.primaryMonitorKey && !known.has(settings.primaryMonitorKey)) {
+        updateSettings({ primaryMonitorKey: "" });
+      }
     });
     return () => {
       alive = false;
@@ -283,6 +287,48 @@ export default function PositionSettings() {
               })
             )}
             <div className="text-[10px] opacity-45 leading-relaxed">{t("settings.position.monitorsHint")}</div>
+
+            {/* 主岛所在显示器：决定哪块岛是 main（快捷键/系统通知/提示音都归它）。
+                不选 = 跟随当前显示器（旧行为）。 */}
+            <div className="pt-2">
+              <div className="text-[11px] opacity-60 mb-1.5">
+                {t("settings.position.primaryMonitor")}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { key: "", title: t("settings.position.primaryMonitorFollow") },
+                  ...monitors.map((m) => ({
+                    key: m.key,
+                    title:
+                      m.friendlyName ||
+                      (m.internal ? t("settings.position.monitorsInternal") : m.name),
+                  })),
+                ].map((opt) => {
+                  const active = settings.primaryMonitorKey === opt.key;
+                  return (
+                    <button
+                      key={opt.key || "follow"}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => updateSettings({ primaryMonitorKey: opt.key })}
+                      className="px-2.5 py-1 rounded-md text-[11px] transition-all"
+                      style={{
+                        background: active ? theme.cardBg : "transparent",
+                        border: `1px solid ${theme.border}`,
+                        borderLeft: `2px solid ${active ? theme.text : "transparent"}`,
+                        color: theme.text,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {opt.title}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="text-[10px] opacity-45 leading-relaxed mt-1">
+                {t("settings.position.primaryMonitorHint")}
+              </div>
+            </div>
           </div>
         )}
         <Toggle

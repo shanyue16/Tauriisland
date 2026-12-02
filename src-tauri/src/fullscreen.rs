@@ -1,28 +1,18 @@
 //! 全屏隐藏 — 检测系统「当前不应被打扰」状态，全屏时把岛收起来。
 //!
-//! ## 两路判据（任一成立即隐藏）
+//! ## 判据（2026-12-02 起按显示器）
 //!
 //! ```text
-//! hide = (岛所在显示器上有"真全屏"窗口 && 它在前台 && 连续 2 次)
-//!     || (QUNS 报全屏 && 连续 4 次 ≈ 2s)
+//! hide = 岛所在显示器上有一个"真全屏"窗口 && 它就是前台 && 连续 2 次
 //! ```
 //!
-//! 第一路（窗口扫描）覆盖**绝大多数**用户说的全屏：浏览器 F11、视频播放器、
-//! 各种 Electron 应用的「进入全屏」。
+//! 每块岛只关心**自己所在那块屏**：第二屏全屏时第一屏的岛照常显示。
 //!
-//! 第二路（QUNS）覆盖扫描看不到的情况：D3D 独占全屏（游戏自己持有交换链，
-//! 桌面没有对应的普通窗口）、演示模式（PPT 放映）。
+//! QUNS（`SHQueryUserNotificationState`）不再参与判定，只写进日志：它是**全局**
+//! 启发式，会把别的显示器上的置顶窗口也算成"全屏"，一旦让它参与，就会把不相干
+//! 屏幕上的岛一起按住（2026-12-02 实测：Edge 退出全屏后岛仍不回来）。
 //!
-//! ## 为什么 2026-11-28 把两路改成「或」
-//!
-//! 原来写的是 `QUNS && (窗口扫描 || QUNS 连续 2s)` —— QUNS 是**必要条件**。
-//! 这个写法修好了幽灵全屏（见下），但也带来新问题：`SHQueryUserNotificationState()`
-//! 只在应用真的"独占"屏幕时才回 `QUNS_BUSY`，**浏览器 F11、普通视频全屏它一律回
-//! `QUNS_ACCEPTS_NOTIFICATIONS`**。于是用户按 F11 看视频时岛纹丝不动 —— 这就是
-//! 用户报的「全屏不隐藏」。窗口扫描本身已经把幽灵窗口挡在外面（见过滤条件），
-//! 不需要再靠 QUNS 当总闸。
-//!
-//! ## 为什么还要窗口扫描（幽灵全屏）
+//! ## 窗口扫描的来历（幽灵全屏）
 //!
 //! QUNS 是**全局启发式**，它会把「任何盖住整块显示器的置顶窗口」当成全屏程序。用户装了
 //! 一个 DLL 注入的窗口动画模组，关窗时会创建一个尺寸等于被关闭窗口 bounds 的
@@ -46,6 +36,7 @@
 //! 隐藏用 `Window::hide()` 而不是 `set_opacity(0)`：后者窗口仍占着 always-on-top 的
 //! 命中区，会吃掉全屏应用的点击（用户表现为"游戏里点不动"）。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -71,25 +62,21 @@ const HIDE_DEADLINE_MS: u64 = 1200;
 /// 等主岛把真实设置推过来再启用。
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// 当前是否**由本模块**把窗口藏起来了。
+/// 当前**由本模块**藏起来的岛窗口 label。
 ///
-/// 两个作用：① 避免重复 hide/show；② 区分「我们藏的还是用户用托盘藏的」——
-/// 托盘隐藏时这个标记是 false，退出全屏就不该把岛擅自弹回来。
-static HIDDEN: AtomicBool = AtomicBool::new(false);
-
-/// 已经通知前端"要藏了"、但还没真正 hide 的时间点。
-/// `Some(t)` = 自 t 起挂起中；`None` = 没有挂起的隐藏请求。
-static PENDING: Mutex<Option<Instant>> = Mutex::new(None);
-
-/// QUNS 需要连续成立多少次才触发隐藏（500ms × 4 ≈ 2s）。
+/// 两个作用：① 避免重复 hide/show；② 区分「我们藏的还是用户用托盘/快捷键藏的」——
+/// 后者不在这个集合里，退出全屏就不该把岛擅自弹回来。
 ///
-/// 幽灵窗口（关窗特效）只活几百毫秒，凑不够 4 次；真正的 D3D 独占全屏会稳定成立。
-const QUNS_STREAK_TO_HIDE: u32 = 4;
+/// 多显示器下每块岛各判各的：第二屏全屏只藏第二屏那块，第一屏的岛保持可见。
+static HIDDEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 已经通知前端"要藏了"、但还没真正 hide 的岛窗口及其时间点。
+static PENDING: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 
 /// 窗口扫描需要连续成立多少次才触发隐藏（500ms × 2 ≈ 1s）。
 ///
-/// 比 QUNS 那路更短，因为它的证据更硬：确实有一个铺满岛所在显示器、无 tool/layered
-/// 样式、且当前在前台的普通窗口。1s 只用来滤掉"切窗口时恰好一帧"的抖动。
+/// 证据很硬：确实有一个铺满岛所在显示器、无 tool/layered 样式、且当前在前台的
+/// 普通窗口。1s 只用来滤掉"切窗口时恰好一帧"的抖动。
 const SCAN_STREAK_TO_HIDE: u32 = 2;
 
 /// 查询「系统现在是否处于不应打扰的全屏状态」。
@@ -117,21 +104,10 @@ fn quns_fullscreen() -> bool {
     false
 }
 
-/// 窗口扫描的共享上下文（`EnumWindows` 的回调没法捕获环境，只能走 `LPARAM`）。
-#[cfg(windows)]
-struct ScanCtx {
-    /// 岛所在显示器的 `HMONITOR`，比较时按裸地址比。
-    monitor: isize,
-    /// 该显示器的物理矩形（`rcMonitor`）。
-    target: windows::Win32::Foundation::RECT,
-    /// 找到的那个窗口（`None` = 没找到）。
-    found: Option<windows::Win32::Foundation::HWND>,
-}
-
-/// 在岛所在显示器上找**真的**占满整块屏、且当前在前台的普通窗口。
+/// 单个窗口是否"真全屏"。
 ///
 /// 三道过滤把动画 ghost 与系统壳窗口挡在外面：
-/// 1. 只看岛所在那块显示器（`MonitorFromWindow`）；
+/// 1. 只看传入的那块显示器（`MonitorFromWindow`）；
 /// 2. 排除不可见 / 最小化 / cloaked / tool / transparent / noactivate / layered，
 ///    以及 shell、桌面、菜单；
 /// 3. 要求 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` **盖住** `rcMonitor`
@@ -143,91 +119,6 @@ struct ScanCtx {
 /// 岛也该跟着藏。而任务栏正常显示时，最大化窗口的边框只到工作区底部，差着一条任务栏
 /// 的高度，几何检查自然判它"没盖住"。所以判别标准只需要一条：**是不是真的盖住了整块屏**，
 /// 是不是 `IsZoomed` 无关。
-#[cfg(windows)]
-fn fullscreen_window_on_island_monitor(
-    island: windows::Win32::Foundation::HWND,
-) -> Option<windows::Win32::Foundation::HWND> {
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
-
-    // SAFETY: 只读查询；`island` 是本进程仍存活的窗口句柄。
-    let monitor = unsafe { MonitorFromWindow(island, MONITOR_DEFAULTTONEAREST) };
-    if monitor.0.is_null() {
-        return None;
-    }
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: info 的 cbSize 已按结构体大小填好。
-    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        return None;
-    }
-
-    let mut ctx = ScanCtx {
-        monitor: monitor.0 as isize,
-        target: info.rcMonitor,
-        found: None,
-    };
-    // SAFETY: 回调只读窗口属性；上下文指针在本次调用期间一直有效；
-    // 找到目标时回调返回 FALSE 提前结束枚举，错误（极少见）按"没找到"处理。
-    let _ = unsafe {
-        EnumWindows(
-            Some(scan_window),
-            windows::Win32::Foundation::LPARAM(&mut ctx as *mut ScanCtx as isize),
-        )
-    };
-    ctx.found
-}
-
-#[cfg(windows)]
-unsafe extern "system" fn scan_window(
-    hwnd: windows::Win32::Foundation::HWND,
-    lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::BOOL {
-    use windows::Win32::Foundation::BOOL;
-    // SAFETY: lparam 由 `fullscreen_window_on_island_monitor` 传入，指向仍存活的 ScanCtx。
-    let ctx = unsafe { &mut *(lparam.0 as *mut ScanCtx) };
-    // SAFETY: 逐项读取窗口属性，全部是只读查询。
-    if unsafe { is_real_fullscreen(hwnd, ctx.monitor, &ctx.target) } {
-        ctx.found = Some(hwnd);
-        return BOOL(0);
-    }
-    BOOL(1)
-}
-
-/// 这个窗口是否在前台（含"前台是它的 owner / 根窗口"）。
-///
-/// 全屏应用常把内容放在子窗口里，`GetForegroundWindow` 拿到的可能是根窗口，
-/// 也可能恰好是它；三种比较都算命中。
-#[cfg(windows)]
-fn is_foreground_window(hwnd: windows::Win32::Foundation::HWND) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetForegroundWindow, GA_ROOT, GA_ROOTOWNER,
-    };
-    let fg = unsafe { GetForegroundWindow() };
-    if fg.0.is_null() {
-        return false;
-    }
-    if fg == hwnd {
-        return true;
-    }
-    let root = unsafe { GetAncestor(fg, GA_ROOT) };
-    if root == hwnd {
-        return true;
-    }
-    let owner = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
-    owner == hwnd
-}
-
-#[cfg(not(windows))]
-fn is_foreground_window(_hwnd: windows::Win32::Foundation::HWND) -> bool {
-    false
-}
-
-/// 单个窗口是否"真全屏"（见 `fullscreen_window_on_island_monitor` 的三道过滤）。
 #[cfg(windows)]
 unsafe fn is_real_fullscreen(
     hwnd: windows::Win32::Foundation::HWND,
@@ -322,75 +213,204 @@ unsafe fn is_real_fullscreen(
         && rect.bottom >= target.bottom - TOL
 }
 
-#[cfg(not(windows))]
-fn fullscreen_window_on_island_monitor(
-    _island: windows::Win32::Foundation::HWND,
-) -> Option<windows::Win32::Foundation::HWND> {
-    None
-}
-
 /// 前端设置同步入口。关掉开关时，若岛正被藏着（或正挂着隐藏请求）就立刻恢复。
 pub fn set_enabled(app: &AppHandle, enabled: bool) {
     ENABLED.store(enabled, Ordering::SeqCst);
     if !enabled {
-        restore(app);
+        restore_all(app);
     }
 }
 
-/// 真正把窗口收起来。幂等：已经在藏的状态下重复调用什么都不做。
-fn hide_now(app: &AppHandle) {
-    if HIDDEN.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    crate::boot_log::info("fullscreen", "hide_now islands");
-    // 多显示器多选时每一块岛都要一起收起来，不能只藏主窗口。
-    crate::island_windows::hide_all(app);
+/// 某个 label 当前是否由本模块藏着（或正在挂起隐藏）。
+fn is_hidden(label: &str) -> bool {
+    HIDDEN.lock().unwrap().iter().any(|l| l == label)
 }
 
-/// 判定到全屏：只**挂起**隐藏请求并发事件，把真正的 hide 让给前端的出场动画。
-fn request_hide(app: &AppHandle) {
-    if HIDDEN.load(Ordering::SeqCst) {
+fn mark_hidden(label: &str) -> bool {
+    let mut hidden = HIDDEN.lock().unwrap();
+    if hidden.iter().any(|l| l == label) {
+        return false;
+    }
+    hidden.push(label.to_string());
+    true
+}
+
+fn unmark_hidden(label: &str) -> bool {
+    let mut hidden = HIDDEN.lock().unwrap();
+    let before = hidden.len();
+    hidden.retain(|l| l != label);
+    hidden.len() != before
+}
+
+fn pending_set(label: &str) {
+    let mut pending = PENDING.lock().unwrap();
+    if !pending.iter().any(|(l, _)| l == label) {
+        pending.push((label.to_string(), Instant::now()));
+    }
+}
+
+fn pending_take(label: &str) -> bool {
+    let mut pending = PENDING.lock().unwrap();
+    let before = pending.len();
+    pending.retain(|(l, _)| l != label);
+    pending.len() != before
+}
+
+fn pending_contains(label: &str) -> bool {
+    PENDING.lock().unwrap().iter().any(|(l, _)| l == label)
+}
+
+fn has_any_pending() -> bool {
+    !PENDING.lock().unwrap().is_empty()
+}
+
+/// 真正把某一扇岛窗口收起来。幂等：已经藏着的 label 重复调用什么都不做。
+fn hide_label(app: &AppHandle, label: &str) {
+    if !mark_hidden(label) {
         return;
     }
-    *PENDING.lock().unwrap() = Some(Instant::now());
+    let _ = pending_take(label);
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.hide();
+    }
+    crate::boot_log::info("fullscreen", &format!("hide {label}"));
+}
+
+/// 把某一扇岛窗口恢复出来。
+///
+/// **必须重设 `always_on_top`**：窗口 hide 之后再 show，层叠顺序不保证还原，
+/// 实测会出现"岛回来了但沉在其它窗口底下"（用户表现为"隐藏过一次就再也不置顶了"）。
+fn show_label(app: &AppHandle, label: &str) {
+    if crate::hotkeys::is_manual_hidden() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.show();
+        let _ = window.set_always_on_top(true);
+    }
+}
+
+/// 判定到某块显示器全屏：只**挂起**隐藏请求并发事件，把真正的 hide 让给前端的出场动画。
+fn request_hide(app: &AppHandle, label: &str) -> bool {
+    // 已经藏着、或已经挂着请求时不再重复发事件：watcher 每 500ms 跑一轮，
+    // 不挡的话前端会在这段窗口里收到几十次同一个 `hidden: true`。
+    if is_hidden(label) || pending_contains(label) {
+        return false;
+    }
+    pending_set(label);
     // 通知前端"全屏了" → ① 播出场动画 ② 通知提醒改为只进列表、不弹
-    let _ = app.emit("fullscreen://changed", true);
+    let _ = app.emit(
+        "fullscreen://changed",
+        serde_json::json!({ "label": label, "hidden": true }),
+    );
+    true
 }
 
 /// 前端出场动画结束后的确认，是窗口被收起的正常入口（另一条是截止兜底）。
-pub fn commit_hide(app: &AppHandle) {
-    let pending = PENDING.lock().unwrap().take();
-    if pending.is_some() {
-        hide_now(app);
+pub fn commit_hide(app: &AppHandle, label: &str) {
+    if pending_take(label) {
+        hide_label(app, label);
     }
 }
 
-/// 全屏隐藏是否正处于「挂起中」或「已生效」。
+/// 恢复指定 label（含撤掉还没落地的隐藏请求）。返回值 = 这次是否真的动过窗口。
+fn restore_label(app: &AppHandle, label: &str) -> bool {
+    let had_pending = pending_take(label);
+    let had_hidden = unmark_hidden(label);
+    if !had_pending && !had_hidden {
+        return false;
+    }
+    show_label(app, label);
+    // 无论刚才是否真的藏过都要发：出场动画可能只跑到一半（窗口还没 hide），
+    // 前端得据此把窗口滑回来、把透明度还原。同时也是"提醒恢复弹出"的信号。
+    let _ = app.emit(
+        "fullscreen://changed",
+        serde_json::json!({ "label": label, "hidden": false }),
+    );
+    true
+}
+
+/// 把所有由本模块藏起来的岛恢复出来（开关关闭、退出全屏兜底时用）。
+fn restore_all(app: &AppHandle) {
+    let labels: Vec<String> = {
+        let mut seen: Vec<String> = HIDDEN.lock().unwrap().clone();
+        for (label, _) in PENDING.lock().unwrap().iter() {
+            if !seen.iter().any(|l| l == label) {
+                seen.push(label.clone());
+            }
+        }
+        seen
+    };
+    for label in labels {
+        let _ = restore_label(app, &label);
+    }
+    let _ = app.emit("fullscreen://changed", serde_json::json!({ "hidden": false }));
+}
+
+/// 全屏隐藏是否正处于「挂起中」或「已生效」（任意一块岛）。
 ///
 /// 托盘「显示灵动岛」用它挡一下：此时窗口停在屏幕上方（前端把它滑出可视区了），
 /// `show()` 出来也是一片看不见的区域，用户会以为托盘菜单坏了。
 pub fn is_hiding() -> bool {
-    HIDDEN.load(Ordering::SeqCst) || PENDING.lock().unwrap().is_some()
+    !HIDDEN.lock().unwrap().is_empty() || has_any_pending()
 }
 
-/// 把岛恢复出来。
-///
-/// **必须重设 `always_on_top`**：窗口 hide 之后再 show，层叠顺序不保证还原，
-/// 实测会出现"岛回来了但沉在其它窗口底下"（用户表现为"隐藏过一次就再也不置顶了"）。
-fn restore(app: &AppHandle) {
-    // 先撤掉还没落地的隐藏请求：全屏可能正好在前端动画跑到一半时结束了。
-    *PENDING.lock().unwrap() = None;
-    if HIDDEN.swap(false, Ordering::SeqCst) {
-        crate::boot_log::info("fullscreen", "restore islands");
-        // 快捷键手动隐藏优先：全屏检测不得把用户藏起来的岛抢回来
-        // （规格硬约束；否则 Alt+C 藏好后看个 PPT 回来岛又自己蹦出来）。
-        if !crate::hotkeys::is_manual_hidden() {
-            crate::island_windows::show_all(app);
-        }
+/// 某个窗口句柄所在的显示器（裸 `HMONITOR` 地址）。
+#[cfg(windows)]
+fn window_monitor(hwnd: isize) -> Option<isize> {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void);
+    // SAFETY: 只读查询；hwnd 来自本进程仍存活的窗口。
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if monitor.0.is_null() {
+        None
+    } else {
+        Some(monitor.0 as isize)
     }
-    // 无论刚才是否真的藏过都要发：出场动画可能只跑到一半（窗口还没 hide），
-    // 前端得据此把窗口滑回来、把透明度还原。同时也是"提醒恢复弹出"的信号。
-    let _ = app.emit("fullscreen://changed", false);
+}
+
+#[cfg(not(windows))]
+fn window_monitor(_hwnd: isize) -> Option<isize> {
+    None
+}
+
+/// 前台窗口所在的显示器，以及它是不是"真全屏"。
+///
+/// 多显示器下必须按**前台窗口自己的显示器**判定：第二屏全屏只影响第二屏那块岛，
+/// 第一屏的岛照常显示（用户 2026-12-02 的明确要求）。
+#[cfg(windows)]
+fn foreground_fullscreen() -> (Option<isize>, bool) {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    // SAFETY: 只读查询前台窗口；可能为空（切换桌面/锁屏）。
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        return (None, false);
+    }
+    // SAFETY: 只读查询。
+    let monitor = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+    if monitor.0.is_null() {
+        return (None, false);
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: info 的 cbSize 已按结构体大小填好。
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return (None, false);
+    }
+    // SAFETY: 逐项只读窗口属性；fg 是刚取到的前台窗口。
+    let full = unsafe { is_real_fullscreen(fg, monitor.0 as isize, &info.rcMonitor) };
+    (Some(monitor.0 as isize), full)
+}
+
+#[cfg(not(windows))]
+fn foreground_fullscreen() -> (Option<isize>, bool) {
+    (None, false)
 }
 
 /// 启动常驻全屏检测线程。
@@ -398,96 +418,78 @@ fn restore(app: &AppHandle) {
 /// 不新增进程：一条 sleep 轮询线程，`run()` 返回即随进程一起结束，无需额外清理。
 /// 窗口被销毁重建（合成器重启）时不重置标记 —— `get_webview_window` 拿不到窗口
 /// 就什么都不做，等下一次状态翻转再恢复。
+///
+/// 每块岛各判各的显示器：隐藏/恢复都以窗口 label 为单位，互不牵连。
 pub fn spawn_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let deadline = Duration::from_millis(HIDE_DEADLINE_MS);
-        let mut was_fullscreen = false;
-        // QUNS 连续成立的次数（滤掉只活几百毫秒的关窗特效幽灵窗口）。
-        let mut quns_streak: u32 = 0;
-        // 窗口扫描连续成立的次数（滤掉切换窗口时的一帧抖动）。
-        let mut scan_streak: u32 = 0;
+        // label → 窗口扫描连击。线程私有，不需要锁。
+        let mut streaks: HashMap<String, u32> = HashMap::new();
         loop {
             std::thread::sleep(Duration::from_millis(POLL_MS));
 
             // 截止兜底：前端没回来确认（没装监听 / webview 卡住 / 事件丢了）
             // 也要把岛藏掉，否则它会一直浮在全屏应用上面。
-            // 取走和判定必须在同一把锁里 —— 否则可能和 commit_hide 抢同一个请求，
-            // 出现"前端刚确认、这里又判一次"的重复路径（虽然幂等，但没必要）。
-            let overdue = {
+            let overdue: Vec<String> = {
                 let mut pending = PENDING.lock().unwrap();
-                let over = matches!(*pending, Some(at) if at.elapsed() >= deadline);
-                if over {
-                    *pending = None;
-                }
-                over
+                let now = Instant::now();
+                let mut out = Vec::new();
+                pending.retain(|(label, at)| {
+                    if now.duration_since(*at) >= deadline {
+                        out.push(label.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                out
             };
-            if overdue {
-                hide_now(&app);
+            for label in overdue {
+                hide_label(&app, &label);
             }
 
             if !ENABLED.load(Ordering::SeqCst) {
-                // 开关关闭期间不做任何事；同时把状态归零，避免关掉再打开时
-                // `was_fullscreen` 还停在旧值、把紧邻的一次翻转吃掉。
-                was_fullscreen = false;
-                quns_streak = 0;
-                scan_streak = 0;
+                // 开关关闭期间不做任何事；同时清空连击状态，避免关掉再打开时
+                // 旧连击把紧邻的一次翻转吃掉。
+                streaks.clear();
                 continue;
             }
 
-            // 第一路：窗口扫描。必须"在前台"，否则全屏应用被切到后台时也会继续藏岛。
-            #[cfg(windows)]
-            let scan_hit = {
-                match app.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
-                    // SAFETY: 只是把本进程窗口句柄的裸值转成 windows crate 的 HWND 再查询。
-                    Some(h) => {
-                        let raw = h.0 as isize;
-                        let island = windows::Win32::Foundation::HWND(
-                            raw as *mut core::ffi::c_void,
-                        );
-                        fullscreen_window_on_island_monitor(island)
-                            .map(is_foreground_window)
-                            .unwrap_or(false)
-                    }
-                    None => false,
-                }
-            };
-            #[cfg(not(windows))]
-            let scan_hit = false;
+            let labels = crate::island_windows::island_labels(&app);
+            streaks.retain(|label, _| labels.iter().any(|l| l == label));
 
-            if scan_hit {
-                scan_streak = scan_streak.saturating_add(1);
-            } else {
-                scan_streak = 0;
-            }
-
-            // 第二路：QUNS（覆盖 D3D 独占全屏、演示模式）。
+            // 只看**前台窗口自己所在的显示器**：第二屏全屏只藏第二屏的岛。
+            // QUNS 是全局启发式（还会把别的屏上的置顶窗口算进来），这里只记到日志里，
+            // 不参与判定——否则一块屏全屏会把所有屏的岛一起按住。
+            let (fg_monitor, fg_full) = foreground_fullscreen();
             let quns = quns_fullscreen();
-            if quns {
-                quns_streak = quns_streak.saturating_add(1);
-            } else {
-                quns_streak = 0;
-            }
 
-            let fullscreen =
-                scan_streak >= SCAN_STREAK_TO_HIDE || quns_streak >= QUNS_STREAK_TO_HIDE;
+            for label in labels {
+                let win_monitor = app
+                    .get_webview_window(&label)
+                    .and_then(|w| w.hwnd().ok())
+                    .and_then(|h| window_monitor(h.0 as isize));
+                let same_monitor =
+                    matches!((fg_monitor, win_monitor), (Some(a), Some(b)) if a == b);
+                let scan_hit = same_monitor && fg_full;
 
-            if fullscreen == was_fullscreen {
-                continue;
-            }
-            was_fullscreen = fullscreen;
+                let streak = streaks.entry(label.clone()).or_insert(0);
+                *streak = if scan_hit { streak.saturating_add(1) } else { 0 };
+                let should_hide = *streak >= SCAN_STREAK_TO_HIDE;
 
-            // 诊断：多显示器/多窗口下出现「岛忽然被藏起来」时需要知道是谁判的全屏。
-            if fullscreen {
-                let line = format!(
-                    "detect quns={quns} scan_hit={scan_hit} streaks={scan_streak}/{quns_streak}"
-                );
-                crate::boot_log::info("fullscreen", &line);
-            }
-
-            if fullscreen {
-                request_hide(&app);
-            } else {
-                restore(&app);
+                if should_hide {
+                    if request_hide(&app, &label) {
+                        crate::boot_log::info(
+                            "fullscreen",
+                            &format!("request hide {label} fg={fg_monitor:?} quns={quns}"),
+                        );
+                    }
+                } else if restore_label(&app, &label) {
+                    crate::boot_log::info(
+                        "fullscreen",
+                        &format!("restore {label} fg={fg_monitor:?} full={fg_full} quns={quns}"),
+                    );
+                }
             }
         }
     });
@@ -504,33 +506,18 @@ mod tests {
     /// cargo test --manifest-path src-tauri\Cargo.toml --lib fullscreen::tests::probe_fullscreen_state -- --ignored --nocapture
     /// ```
     /// 跑起来后按 F11 让浏览器全屏、再退出，日志里应能看到
-    /// `scan=true foreground=...`；若 QUNS 一直是 5 而 scan 命中，说明修复点正确。
+    /// `fg_full=true`（该显示器上真有全屏窗口）与 `quns=true` 的对照。
     #[test]
     #[ignore = "需要用户手动切换全屏，30 秒采样，落盘 Temp/fullscreen-state.json"]
     fn probe_fullscreen_state() {
         use std::io::Write;
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowLongPtrW, GWL_EXSTYLE,
-        };
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
 
         fn class_of(hwnd: windows::Win32::Foundation::HWND) -> String {
             let mut buf = [0u16; 128];
             let len = unsafe { GetClassNameW(hwnd, &mut buf) };
             String::from_utf16_lossy(&buf[..len.max(0) as usize])
         }
-        fn title_of(hwnd: windows::Win32::Foundation::HWND) -> String {
-            let mut buf = [0u16; 160];
-            let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-            String::from_utf16_lossy(&buf[..len.max(0) as usize])
-        }
-
-        // 用本测试进程自己的窗口当"岛"：取任意一个可见的同进程窗口都行，
-        // 这里退化成屏幕原点所在显示器（MonitorFromWindow 需要真 HWND）。
-        let island = unsafe { GetForegroundWindow() };
-        assert!(
-            !island.0.is_null(),
-            "拿不到前台窗口，请先随便点一个窗口再跑"
-        );
 
         // 逐帧打印**前台窗口**的几何细节：最大化/任务栏自动隐藏这一档到底卡在哪一条，
         // 看 `covers=` 与 `zoom=`、`mon=`、`ext=` 三者对照即可。
@@ -592,20 +579,10 @@ mod tests {
         let mut rows = Vec::new();
         for i in 0..60 {
             let quns = quns_fullscreen();
-            let found = fullscreen_window_on_island_monitor(island);
+            let (fg_monitor, fg_full) = foreground_fullscreen();
             let fg = unsafe { GetForegroundWindow() };
-            let (hit, fg_class, fg_title, fg_ex) = match found {
-                Some(h) => (
-                    is_foreground_window(h),
-                    class_of(h),
-                    title_of(h),
-                    unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32,
-                ),
-                None => (false, String::new(), String::new(), 0),
-            };
             rows.push(format!(
-                "[{i:02}] quns={quns} scan={} foreground={hit} class={fg_class:?} ex=0x{fg_ex:08X} title={fg_title:?} fg_class={:?} | {} ",
-                found.is_some(),
+                "[{i:02}] quns={quns} fg_monitor={fg_monitor:?} fg_full={fg_full} fg_class={:?} | {} ",
                 class_of(fg),
                 geometry(fg)
             ));

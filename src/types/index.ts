@@ -141,6 +141,14 @@ export interface Settings {
    * 匹配不到的 key 自动剔除（回落成空数组）。
    */
   monitorKeys: string[];
+  /**
+   * 主岛固定放在哪台显示器上（`list_monitors` 的 key；空 = 跟随当前显示器）。
+   *
+   * 决定的是**哪块岛是主岛**：多选时把 this 指定的显示器排到第一位（`main` 占第一位），
+   * 其余显示器依次变成 `island-1`…。没勾选这台时自动补进列表，保证主岛就在它上面。
+   * 与 `monitorKeys` 用同一套 key，显示器拔掉后由前端剔除、回落为空。
+   */
+  primaryMonitorKey: string;
   dpiAware: boolean;
 
   // 天气
@@ -227,6 +235,13 @@ export interface Settings {
   notificationMaxItems: number;
   /** 新通知到达时短暂展开岛提醒（关掉则只进列表、不弹） */
   notificationAlert: boolean;
+  /**
+   * 多显示器时副岛是否也弹新通知提醒。
+   *
+   * 关闭（默认）= 只有主岛弹提醒；打开 = 所有岛都弹。**声音提示不受这个开关影响**：
+   * 通知音/闹钟音永远只在主岛播，否则两块屏会重音。
+   */
+  notifySecondaryIslands: boolean;
   /** 提醒停留时长（ms）。鼠标悬停在提醒上时不自动收起 */
   notificationAlertMs: number;
   /**
@@ -355,6 +370,8 @@ export const DEFAULT_SETTINGS: Settings = {
 
   multiMonitor: false,
   monitorKeys: [],
+  // 空 = 主岛跟随当前显示器；非空 = 主岛固定在这台，其余显示器排在其后
+  primaryMonitorKey: "",
   dpiAware: true,
 
   weatherCity: "",
@@ -393,6 +410,8 @@ export const DEFAULT_SETTINGS: Settings = {
   notificationPollMs: 10000,
   notificationMaxItems: 20,
   notificationAlert: true,
+  // 多显示器默认只有主岛弹提醒（副岛要显式打开；声音永远只在主岛）
+  notifySecondaryIslands: false,
   notificationAlertMs: 5000,
   // 默认永久保留：不改用户已有的列表行为（想清理时自己去设置里挑 1/3/7/14/30/60 天）
   notificationRetentionDays: 0,

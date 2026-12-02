@@ -418,6 +418,14 @@ export default function NotificationSettings() {
             </div>
           </div>
         )}
+        {settings.notificationAlert && settings.multiMonitor && (
+          <ToggleRow
+            label={t("settings.notification.secondaryNotify")}
+            hint={t("settings.notification.secondaryNotifyHint")}
+            value={settings.notifySecondaryIslands}
+            onChange={(v) => updateSettings({ notifySecondaryIslands: v })}
+          />
+        )}
       </div>
 
       {/* ①.6 音效：通知音 / 闹钟音，各可试听与自定义 */}

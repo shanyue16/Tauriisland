@@ -6,6 +6,9 @@ import Island from "./components/Island";
 import SettingsWindow from "./components/SettingsWindow";
 import { IslandErrorBoundary } from "./components/IslandErrorBoundary";
 import { useSettings, settingsReady } from "./stores/settings";
+import { useScheduleStore } from "./stores/schedule";
+import { useClearedNotifications } from "./stores/notificationCleared";
+import { onIslandsSync } from "./services/islands";
 import type { Settings } from "./types";
 
 /**
@@ -234,8 +237,15 @@ function useIslandWindowsSync() {
 
     const apply = () => {
       if (cancelled) return;
-      const { multiMonitor, monitorKeys } = useSettings.getState().settings;
-      const keys = multiMonitor ? monitorKeys ?? [] : [];
+      const { multiMonitor, monitorKeys, primaryMonitorKey } = useSettings.getState().settings;
+      const selected = multiMonitor ? monitorKeys ?? [] : [];
+      // 主岛指定的显示器排到第一位（index 0 = main），其余保持用户勾选顺序。
+      // 指定了却没勾选它时自动补进去，否则主岛根本不存在于列表里。
+      let keys = selected;
+      if (multiMonitor && primaryMonitorKey) {
+        const rest = selected.filter((k) => k !== primaryMonitorKey);
+        keys = [primaryMonitorKey, ...rest];
+      }
       const key = keys.join("|");
       if (applied === key) return;
       applied = key;
@@ -254,8 +264,51 @@ function useIslandWindowsSync() {
   }, []);
 }
 
+/**
+ * 跨窗口状态同步：日程改动 / 通知清空由发起窗口广播，别的窗口套用。
+ *
+ * 挂在 `App()` 最外层（设置窗口、主岛、镜像岛都跑）：日程在设置页日历里改，
+ * 提醒调度却跑在岛里；通知清空可能发生在任意一块岛的历史页。
+ */
+function useIslandsSyncBridge() {
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void onIslandsSync((event) => {
+      if (event.topic === "schedule") {
+        try {
+          const raw = JSON.parse(event.payload) as Record<string, unknown>[];
+          if (Array.isArray(raw)) useScheduleStore.getState().applyRemote(raw);
+        } catch {
+          /* 载荷坏了就忽略，下一次改动会重发 */
+        }
+        return;
+      }
+      if (event.topic === "notifications-cleared") {
+        const ids = event.payload
+          .split(",")
+          .map((part) => Number(part.trim()))
+          .filter((id) => Number.isFinite(id));
+        useClearedNotifications.getState().applyRemote(ids);
+      }
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        /* 事件系统不可用：退化为各窗口自行读盘/各自清空，不影响其它功能 */
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+}
+
 export default function App() {
   useIslandWindowsSync();
+  useIslandsSyncBridge();
   // 设置窗口与岛是同一份 bundle：按 label 分流，岛的那棵挂 HTTP 桥同步
   if (currentWindowLabel() === "settings") return <SettingsWindow />;
   return <IslandRoot />;

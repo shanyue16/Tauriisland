@@ -682,14 +682,28 @@ fn set_fullscreen_hide(app: tauri::AppHandle, enabled: bool) {
     fullscreen::set_enabled(&app, enabled);
 }
 
+/// 岛之间的小型状态广播（日程增删改、通知清空等）。
+///
+/// 每个岛窗口都是独立的 webview + 独立的 store 实例，改一处别的窗口不会自动刷新。
+/// 前端调这个命令，由 Rust 统一 `emit` 给所有窗口，收到的一方按 topic 重新加载。
+#[tauri::command]
+fn broadcast_islands_sync(app: tauri::AppHandle, topic: String, payload: String) {
+    let _ = app.emit(
+        "islands://sync",
+        serde_json::json!({ "topic": topic, "payload": payload }),
+    );
+}
+
 /// 前端「出场动画」跑完后的确认 —— 真正把窗口收起来的是这一步。
 ///
 /// 为什么不直接在检测线程里 hide：hide() 一步到位，窗口一消失就没有东西可以动效了。
 /// 所以改成「Rust 只发事件 → 前端播完动画回来确认 → Rust 才 hide」，
 /// 并配了一条截止兜底（fullscreen.rs 的 HIDE_DEADLINE_MS）。
+///
+/// 多显示器下必须带 label：每块岛各自收、各自确认，不能一次收全部。
 #[tauri::command]
-fn commit_fullscreen_hide(app: tauri::AppHandle) {
-    fullscreen::commit_hide(&app);
+fn commit_fullscreen_hide(app: tauri::AppHandle, label: String) {
+    fullscreen::commit_hide(&app, &label);
 }
 
 // ── 全局快捷键 ──────────────────────────────────────────────
@@ -768,6 +782,7 @@ pub fn run() {
             send_notification,
             set_fullscreen_hide,
             commit_fullscreen_hide,
+            broadcast_islands_sync,
             set_hotkeys,
             set_http_bridge,
             bridge_status,

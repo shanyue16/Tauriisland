@@ -421,11 +421,17 @@ export default function Island() {
   }, [settings.hotkeyQuit, settings.hotkeyToggle, settings.distinguishSideKeys]);
 
   // 订阅 Rust 的全屏结论。窗口隐藏期间 WebView 照常跑 JS，所以这里能实时收到。
+  //
+  // 多显示器下 Rust 是**按窗口**判定的（前台窗口全屏只影响它所在那块屏的岛），
+  // 所以事件带 label：不是本窗口的就忽略，避免第二屏的岛把第一屏的岛也收起来。
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    void listen<boolean>("fullscreen://changed", (e) => {
-      const gone = e.payload === true;
+    void listen<{ label?: string; hidden: boolean }>("fullscreen://changed", (e) => {
+      const payload = e.payload ?? { hidden: false };
+      // 没带 label = "全体"（开关关闭等兜底广播），带 label 就只认自己的。
+      if (payload.label && payload.label !== windowLabel) return;
+      const gone = payload.hidden === true;
       // 提醒抑制与动画无关、必须**立即**生效，所以先落到 ref 上
       fullscreenHiddenRef.current = gone;
       setFsPhase(gone ? "leaving" : "entering");
@@ -441,7 +447,7 @@ export default function Island() {
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [windowLabel]);
 
   /**
    * 全屏隐藏动效的时长（窗口滑动与内容淡出**共用同一个值**）。
@@ -470,13 +476,13 @@ export default function Island() {
   useEffect(() => {
     if (fsPhase !== "leaving") return;
     const timer = window.setTimeout(() => {
-      void invoke("commit_fullscreen_hide").catch(() => {
+      void invoke("commit_fullscreen_hide", { label: windowLabel }).catch(() => {
         /* 命令不可用（旧构建）时由 Rust 的截止兜底补上 */
       });
       setFsPhase("hidden");
     }, fsAnimMs + 60);
     return () => window.clearTimeout(timer);
-  }, [fsPhase, fsAnimMs]);
+  }, [fsPhase, fsAnimMs, windowLabel]);
 
   // 入场：滑回 + 淡入跑完回到 idle（之后这个 effect 不再介入）
   useEffect(() => {
@@ -1184,32 +1190,32 @@ export default function Island() {
   }, [clearTimers]);
 
   /**
-   * 全局新通知探测。
+   * 新通知提醒。
    *
-   * `check_notifications` 只 stat 三个文件（微秒级），所以这里可以高频跑：
-   * **1200ms**。这是"提醒延迟"的主要来源 —— 原本 3s 一轮，最坏就要等 3s 才弹。
-   *
-   * 不再因为"已在展开态"而让位：以前展开态会 return，此时若通知页先把指纹标记为
-   * "已变化"，等用户滚回收起态时这里就探不到那次变化、提醒被吞掉。现在两个探测者
-   * 都调同一个命令（谁先拿到 changed 谁处理），互相不会吞事件。
+   * 多显示器后这里改成「主岛探测 + 全体监听广播」：
+   * - `check_notifications` 的 changed 标志是全局单份的，多个窗口同时轮询只会有一个
+   *   抢到 changed=true，其它窗口会漏掉这条通知 —— 所以只让主岛轮询；
+   * - 主岛探测到变化时 Rust 会 `emit("notifications://changed")`（`src-tauri/src/lib.rs`），
+   *   每块岛收到后各自拉一次列表、按 id 增量比对，再决定要不要弹提醒；
+   * - 声音（通知音/闹钟音）**永远只在主岛播**，副岛即使开了「副岛通知」也不出声，
+   *   否则两块屏会重音（用户明确口径）。
    */
+  const canAlertNotifications = isPrimaryIsland || settings.notifySecondaryIslands;
+
   useEffect(() => {
     if (!settings.notificationsEnabled || !settings.notificationAlert) return;
+    if (!canAlertNotifications) return;
 
     let cancelled = false;
     const seen = new Set<number>();
     let primed = false;
 
-    const poll = async () => {
+    const run = async (prime = false) => {
       if (cancelled) return;
       try {
-        const res = await invoke<{ changed: boolean }>("check_notifications");
-        if (cancelled || !res?.changed) return;
-
         const batch = await fetchNotifications(settings.notificationMaxItems);
         if (cancelled) return;
-
-        if (!primed) {
+        if (!primed || prime) {
           // 基线：把当前已有的全部记为"已见"，不提醒
           batch.forEach((it) => seen.add(it.id));
           primed = true;
@@ -1221,8 +1227,7 @@ export default function Island() {
         batch.forEach((it) => seen.add(it.id));
         // 一次来多条时只提醒最新那条，避免连环弹窗
         if (fresh.length > 0) {
-          // 通知音效（设置里可选/可自定义）：与日程提醒同一个音源选择
-          playPromptSound();
+          if (isPrimaryIsland) playPromptSound();
           showAlert(fresh[0]);
         }
       } catch {
@@ -1230,17 +1235,29 @@ export default function Island() {
       }
     };
 
-    const timer = window.setInterval(() => void poll(), 1200);
-    void poll();
+    void run(true);
+    const unlisten = listen("notifications://changed", () => void run());
+
+    // 只有主岛负责探测；副岛等广播即可，不抢 changed 标志。
+    let timer: number | undefined;
+    if (isPrimaryIsland) {
+      timer = window.setInterval(() => {
+        void invoke("check_notifications").catch(() => {});
+      }, 1200);
+    }
+
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearInterval(timer);
+      void unlisten.then((fn) => fn()).catch(() => {});
     };
   }, [
     settings.notificationsEnabled,
     settings.notificationAlert,
     settings.notificationMaxItems,
     settings.notificationBlacklist,
+    canAlertNotifications,
+    isPrimaryIsland,
     showAlert,
   ]);
 

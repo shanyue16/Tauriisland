@@ -353,6 +353,8 @@ function normalizeSettings(raw: unknown): Settings {
     // 显示器
     multiMonitor: bool(r.multiMonitor, d.multiMonitor),
     monitorKeys: normalizeMonitorKeys(r.monitorKeys),
+    primaryMonitorKey:
+      typeof r.primaryMonitorKey === "string" ? r.primaryMonitorKey.trim() : d.primaryMonitorKey,
     dpiAware: bool(r.dpiAware, d.dpiAware),
     // 天气
     weatherCity: str(r.weatherCity, d.weatherCity),
@@ -379,6 +381,7 @@ function normalizeSettings(raw: unknown): Settings {
     notificationPollMs: num(r.notificationPollMs, d.notificationPollMs, 5000, 60000),
     notificationMaxItems: num(r.notificationMaxItems, d.notificationMaxItems, 5, 100),
     notificationAlert: bool(r.notificationAlert, d.notificationAlert),
+    notifySecondaryIslands: bool(r.notifySecondaryIslands, d.notifySecondaryIslands),
     notificationAlertMs: num(r.notificationAlertMs, d.notificationAlertMs, 2000, 15000),
     notificationRetentionDays: normalizeRetentionDays(r.notificationRetentionDays, d.notificationRetentionDays),
     notifyOnAlarm: bool(r.notifyOnAlarm, d.notifyOnAlarm),

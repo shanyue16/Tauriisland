@@ -26,4 +26,8 @@ export const position: Dict = {
   "settings.position.monitorsEmpty": "Unable to list monitors",
   "settings.position.monitorsPrimary": "Primary",
   "settings.position.monitorsInternal": "Internal display",
+  "settings.position.primaryMonitor": "Primary island monitor",
+  "settings.position.primaryMonitorFollow": "Follow current monitor",
+  "settings.position.primaryMonitorHint":
+    "The primary island (hotkeys, system notifications, prompt sounds) lives on this monitor; other selected monitors get secondary islands.",
 };
