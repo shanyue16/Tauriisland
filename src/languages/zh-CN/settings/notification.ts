@@ -25,7 +25,7 @@ export const notification: Dict = {
   "settings.notification.alertDurationHint": "鼠标移到提醒上时不会自动收起，移开后重新计时",
   "settings.notification.secondaryNotify": "副岛通知",
   "settings.notification.secondaryNotifyHint":
-    "关闭时只有主岛弹提醒；开启后每块岛都弹。提示音（通知音效、闹钟音效）不受此项影响，只在主岛响，避免重音",
+    "关闭时只有主岛弹提醒（含 HTTP 回环桥推送）；开启后每块岛都弹。提示音（通知音效、闹钟音效）不受此项影响，只在主岛响，避免重音",
   "settings.notification.blacklistTitle": "不读取的应用",
   "settings.notification.blacklistHint":
     "命中这些关键词的应用不会被显示（忽略大小写、包含匹配）。匹配应用标识（如 QQ）或显示名均可。为空表示不过滤、显示全部",

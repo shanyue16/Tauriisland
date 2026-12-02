@@ -26,7 +26,7 @@ export const notification: Dict = {
   "settings.notification.alertDurationHint": "Hovering over an alert pauses auto-dismiss; leaving restarts the timer.",
   "settings.notification.secondaryNotify": "Secondary island alerts",
   "settings.notification.secondaryNotifyHint":
-    "Off: only the primary island shows alerts. On: every island shows them. Prompt sounds (notification and alarm) always come from the primary island only, so they never overlap.",
+    "Off: only the primary island shows alerts (HTTP bridge pushes included). On: every island shows them. Prompt sounds (notification and alarm) always come from the primary island only, so they never overlap.",
   "settings.notification.blacklistTitle": "Blocked apps",
   "settings.notification.blacklistHint": "Apps matching these keywords are hidden (case-insensitive substring). Matches app IDs or display names. Empty means no filtering — show all.",
   "settings.notification.blacklistEmpty": "Blacklist is empty: notifications from all apps are shown.",

@@ -27,7 +27,6 @@ export const position: Dict = {
   "settings.position.monitorsPrimary": "主屏",
   "settings.position.monitorsInternal": "内部显示器",
   "settings.position.primaryMonitor": "主岛所在显示器",
-  "settings.position.primaryMonitorFollow": "跟随当前显示器",
   "settings.position.primaryMonitorHint":
-    "选中的这块屏放主岛（快捷键、系统通知、提示音都归它），其余选中的显示器依次放副岛",
+    "点显示器行右侧的星标，把那块屏设为主岛（快捷键、系统通知、提示音都归它）；再点一次取消。都不选时跟随当前显示器",
 };

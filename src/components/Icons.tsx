@@ -236,6 +236,16 @@ export function ThermometerIcon(props: IconProps) {
   );
 }
 
+/** 星标——`filled` 实心表示「主岛所在显示器」，空心表示未选中 */
+export function StarIcon(props: IconProps & { filled?: boolean }) {
+  const { filled, ...rest } = props;
+  return (
+    <svg {...base(rest)} fill={filled ? "currentColor" : "none"}>
+      <path d="M12 3.6l2.6 5.27 5.82.85-4.21 4.1.99 5.8L12 16.88l-5.2 2.74.99-5.8-4.21-4.1 5.82-.85z" />
+    </svg>
+  );
+}
+
 /** 根据 weather_icon 代码返回对应图标组件 */
 export function getWeatherIcon(code: string) {
   const c = String(code);

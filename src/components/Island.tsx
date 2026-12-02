@@ -160,6 +160,17 @@ export default function Island() {
    */
   const windowLabel = appWindow.label;
   const isPrimaryIsland = windowLabel === "main";
+  /**
+   * 岛内提醒（HTTP 回环桥推送、通知历史、日程到点）是否允许在**这块**岛上弹。
+   *
+   * 「通知 → 新通知提醒 → 副岛通知」关着时只有主岛弹；开着时每块岛都弹。
+   * 声音不经过这里：提示音/闹钟永远只在主岛响，避免重音。
+   * 放在组件顶部是因为桥监听、日程回调、通知轮询三处都要用，且桥监听是常驻 effect，
+   * 必须通过 ref 读最新值（见下面的 canAlertRef）。
+   */
+  const canAlertNotifications = isPrimaryIsland || settings.notifySecondaryIslands;
+  const canAlertRef = useRef(canAlertNotifications);
+  canAlertRef.current = canAlertNotifications;
   // 共享天气数据源 —— 一处 fetch, minimal/medium 两态共用
   const { data: weatherData } = useWeather();
   // 共享音乐数据源
@@ -534,6 +545,9 @@ export default function Island() {
   
   useEffect(() => {
     const unlisten = listenBridge((item) => {
+      // 桥推送也是"新通知提醒"的一种：副岛通知关着时只有主岛弹层，
+      // 但条目本身照常进 store（两块屏的通知历史保持一致）。
+      if (!canAlertRef.current) return;
       showAlertRef.current(item);
     });
     return unlisten;
@@ -571,6 +585,8 @@ export default function Island() {
       }
 
       if (fullscreenHiddenRef.current) return;
+      // 副岛通知关着时，日程也只由主岛弹层（系统通知/闹钟上面已经只在主岛发过）。
+      if (!canAlertNotifications) return;
 
       const item: NotificationItem = {
         id: -Date.now(),
@@ -597,7 +613,7 @@ export default function Island() {
       }
       showAlert(item);
     },
-    [showAlert, t]
+    [showAlert, t, canAlertNotifications, isPrimaryIsland]
   );
 
   // 提醒调度：30s 一轮，页面不可见也照跑（岛在后台时提醒才有意义）。
@@ -1200,8 +1216,6 @@ export default function Island() {
    * - 声音（通知音/闹钟音）**永远只在主岛播**，副岛即使开了「副岛通知」也不出声，
    *   否则两块屏会重音（用户明确口径）。
    */
-  const canAlertNotifications = isPrimaryIsland || settings.notifySecondaryIslands;
-
   useEffect(() => {
     if (!settings.notificationsEnabled || !settings.notificationAlert) return;
     if (!canAlertNotifications) return;

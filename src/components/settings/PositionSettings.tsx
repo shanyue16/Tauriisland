@@ -4,6 +4,7 @@ import { useI18n } from "../../languages";
 import type { IslandStyle, HorizontalPosition } from "../../types";
 import { THEME_PRESETS } from "../../types";
 import { listMonitors, type MonitorInfo } from "../../services/monitors";
+import { StarIcon } from "../Icons";
 import Section from "./Section";
 import Toggle from "./Toggle";
 
@@ -244,6 +245,7 @@ export default function PositionSettings() {
             ) : (
               monitors.map((m) => {
                 const selected = settings.monitorKeys.includes(m.key);
+                const isPrimary = settings.primaryMonitorKey === m.key;
                 const logicalW = Math.round(m.width / (m.scaleFactor || 1));
                 const logicalH = Math.round(m.height / (m.scaleFactor || 1));
                 // 优先显示 EDID 友好名称（与 Windows 设置 → 显示 一致）；内置屏没有型号名，
@@ -252,12 +254,21 @@ export default function PositionSettings() {
                   m.friendlyName ||
                   (m.internal ? t("settings.position.monitorsInternal") : m.name);
                 return (
-                  <button
+                  <div
                     key={m.key}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     aria-pressed={selected}
-                    onClick={() => toggleMonitor(m.key)}
                     title={m.key}
+                    onClick={() => toggleMonitor(m.key)}
+                    onKeyDown={(e) => {
+                      // 只认行本身的键盘事件；星标按钮上的回车/空格由它自己处理，别再切一次勾选
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleMonitor(m.key);
+                      }
+                    }}
                     className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[11px] transition-all"
                     style={{
                       background: selected ? theme.cardBg : "transparent",
@@ -282,52 +293,38 @@ export default function PositionSettings() {
                     {m.primary && (
                       <span className="opacity-45 shrink-0">{t("settings.position.monitorsPrimary")}</span>
                     )}
-                  </button>
+                    {/* 主岛星标：实心 = 主岛在这块屏，空心 = 不是；再点一次取消（都不选 = 跟随当前显示器）。 */}
+                    <button
+                      type="button"
+                      aria-pressed={isPrimary}
+                      aria-label={t("settings.position.primaryMonitor")}
+                      title={t("settings.position.primaryMonitor")}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateSettings({ primaryMonitorKey: isPrimary ? "" : m.key });
+                      }}
+                      className="shrink-0 rounded transition-all"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        padding: 2,
+                        background: "transparent",
+                        border: "none",
+                        color: theme.text,
+                        opacity: isPrimary ? 1 : 0.35,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <StarIcon size={14} filled={isPrimary} />
+                    </button>
+                  </div>
                 );
               })
             )}
             <div className="text-[10px] opacity-45 leading-relaxed">{t("settings.position.monitorsHint")}</div>
-
-            {/* 主岛所在显示器：决定哪块岛是 main（快捷键/系统通知/提示音都归它）。
-                不选 = 跟随当前显示器（旧行为）。 */}
-            <div className="pt-2">
-              <div className="text-[11px] opacity-60 mb-1.5">
-                {t("settings.position.primaryMonitor")}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { key: "", title: t("settings.position.primaryMonitorFollow") },
-                  ...monitors.map((m) => ({
-                    key: m.key,
-                    title:
-                      m.friendlyName ||
-                      (m.internal ? t("settings.position.monitorsInternal") : m.name),
-                  })),
-                ].map((opt) => {
-                  const active = settings.primaryMonitorKey === opt.key;
-                  return (
-                    <button
-                      key={opt.key || "follow"}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => updateSettings({ primaryMonitorKey: opt.key })}
-                      className="px-2.5 py-1 rounded-md text-[11px] transition-all"
-                      style={{
-                        background: active ? theme.cardBg : "transparent",
-                        border: `1px solid ${theme.border}`,
-                        borderLeft: `2px solid ${active ? theme.text : "transparent"}`,
-                        color: theme.text,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {opt.title}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="text-[10px] opacity-45 leading-relaxed mt-1">
-                {t("settings.position.primaryMonitorHint")}
-              </div>
+            <div className="text-[10px] opacity-45 leading-relaxed">
+              {t("settings.position.primaryMonitorHint")}
             </div>
           </div>
         )}
