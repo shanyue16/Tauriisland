@@ -114,6 +114,25 @@ export default function InteractionSettings() {
             ))}
           </div>
         </div>
+        {/* 条状隐藏才需要长度；切回其它档位时不占位置 */}
+        {settings.minimalHidden === "strip" && (
+          <div>
+            <div className="flex justify-between text-[11px] mb-1.5">
+              <span className="opacity-60">{t("settings.interaction.minimalHiddenBarWidth")}</span>
+              <span className="tabular-nums">{settings.minimalHiddenBarWidth}px</span>
+            </div>
+            <input
+              type="range"
+              min={80}
+              max={600}
+              step={10}
+              value={settings.minimalHiddenBarWidth}
+              onChange={(e) =>
+                updateSettings({ minimalHiddenBarWidth: Number(e.target.value) })
+              }
+            />
+          </div>
+        )}
         <div className="text-[11px] opacity-60 leading-relaxed">
           {t("settings.interaction.minimalHiddenHint")}
         </div>

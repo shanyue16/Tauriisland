@@ -322,6 +322,7 @@ function normalizeSettings(raw: unknown): Settings {
     animationSpeed: oneOf(r.animationSpeed, ["slow", "normal", "fast"] as const, d.animationSpeed),
     clickThroughMinimal: bool(r.clickThroughMinimal, d.clickThroughMinimal),
     minimalHidden: oneOf(r.minimalHidden, ["off", "full", "strip"] as const, d.minimalHidden),
+    minimalHiddenBarWidth: num(r.minimalHiddenBarWidth, d.minimalHiddenBarWidth, 80, 600),
     // 高级
     autoStart: bool(r.autoStart, d.autoStart),
     debugMode: bool(r.debugMode, d.debugMode),

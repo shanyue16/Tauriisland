@@ -15,6 +15,7 @@ export const interaction: Dict = {
   "settings.interaction.minimalHiddenFull": "Fully hidden",
   "settings.interaction.minimalHiddenStrip": "Strip",
   "settings.interaction.minimalHiddenHint": "Fully hidden shows nothing; Strip leaves a thin prompt bar at the screen edge; both reveal the island when the pointer nears the top edge. With either option on, the minimal state stays hidden",
+  "settings.interaction.minimalHiddenBarWidth": "Bar length",
   "settings.interaction.speedSlow": "Slow",
   "settings.interaction.speedNormal": "Normal",
   "settings.interaction.speedFast": "Fast",

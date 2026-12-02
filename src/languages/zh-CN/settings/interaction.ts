@@ -15,6 +15,7 @@ export const interaction: Dict = {
   "settings.interaction.minimalHiddenFull": "完全隐藏",
   "settings.interaction.minimalHiddenStrip": "条状隐藏",
   "settings.interaction.minimalHiddenHint": "完全隐藏不显示最小态；条状隐藏会在屏幕边缘显示一条细提示；两者都在鼠标贴近屏幕上边缘时临时显示。开启相关选项后最小态不会显示",
+  "settings.interaction.minimalHiddenBarWidth": "隐藏条长度",
   "settings.interaction.speedSlow": "慢",
   "settings.interaction.speedNormal": "正常",
   "settings.interaction.speedFast": "快",

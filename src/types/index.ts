@@ -94,6 +94,8 @@ export interface Settings {
   clickThroughMinimal: boolean;
   /** 最小态隐藏方式（见 MinimalHidden）：默认常显，后两档鼠标贴近屏幕上边缘时临时显示 */
   minimalHidden: MinimalHidden;
+  /** 条状隐藏时那条提示的长度（px）；只在 `minimalHidden === "strip"` 时生效 */
+  minimalHiddenBarWidth: number;
 
   // 高级
   autoStart: boolean;
@@ -324,6 +326,7 @@ export const DEFAULT_SETTINGS: Settings = {
   animationSpeed: "normal",
   clickThroughMinimal: false,
   minimalHidden: "off",
+  minimalHiddenBarWidth: 180,
 
   autoStart: true,
   debugMode: false,

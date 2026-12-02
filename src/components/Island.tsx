@@ -541,6 +541,12 @@ export default function Island() {
     fsPhase === "idle";
   /** 条状隐藏：留一条细条，其余表现与完全隐藏一致 */
   const stripConcealed = minimalConcealed && settings.minimalHidden === "strip";
+  /**
+   * 完全隐藏 + 贴边挂角：靠「从顶边长出来」的窗口高度动画收起/展开，
+   * 而不是整块淡出 —— 悬浮胶囊在屏幕顶边下 8px，那里没有"边"可贴，所以用淡入淡出。
+   */
+  const fullDockedConcealed =
+    minimalConcealed && settings.minimalHidden === "full" && settings.style === "docked";
 
   const getSize = () => {
     // 提醒借用展开态宽度，高度按实测内容钳制（内容长→高，内容短→矮）。
@@ -550,8 +556,10 @@ export default function Island() {
       const h = Math.min(Math.max(measured, ALERT_MIN_H), ALERT_MAX_H);
       return { w: EXPANDED_W + SHADOW_PAD * 2, h: h + SHADOW_PAD * 2 };
     }
-    // 条状隐藏：窗口本身缩成一条，内容不渲染（见 innerStyle 里的内容包裹）
-    if (stripConcealed)
+    // 条状隐藏：窗口缩成一条，宽度由「隐藏条长度」决定；内容靠透明度藏（见下方内容包裹）
+    if (stripConcealed) return { w: settings.minimalHiddenBarWidth, h: STRIP_H };
+    // 贴边完全隐藏：窗口高度先缩到一条（不可见），展开时再长回最小态高度
+    if (fullDockedConcealed)
       return { w: hasMusic ? MINIMAL_W_WITH_MUSIC : settings.minimalWidth, h: STRIP_H };
     if (state === "minimal") return { w: hasMusic ? MINIMAL_W_WITH_MUSIC : settings.minimalWidth, h: MINIMAL_H };
     // 有音乐时悬浮态与失焦态**同宽**（用户要求：两态别横向抖）；无音乐才用用户的 mediumWidth
@@ -602,8 +610,12 @@ export default function Island() {
       // 配合 outerStyle / innerStyle 的 inset 过渡（同时长、同曲线）之后：
       //   islandTop(t) = y(t) + outerInset(t) + innerTop(t) 在整个动画里恒为常数。
       const expandTopInset = SHADOW_PAD + 1;
-      const y =
-        settings.style === "docked"
+      // 条状隐藏 / 贴边完全隐藏都贴着屏幕顶边：悬浮样式原本的 8px 偏移会在条与
+      // 屏幕上沿之间留一条缝，隐藏时强制 y=0（展开时随尺寸动画一起补回正常位置）。
+      const flushToTop = stripConcealed || fullDockedConcealed;
+      const y = flushToTop
+        ? 0
+        : settings.style === "docked"
           ? expandedGeometry
             ? -SHADOW_PAD
             : 0
@@ -633,7 +645,7 @@ export default function Island() {
       // 水平微调：两种形态都生效（"贴边"只管顶边，不限制水平）
       return { x: x + settings.offsetX, y };
     },
-    [settings.style, settings.horizontalPosition, settings.offsetX, settings.offsetY, state, alertActive, fsSlide]
+    [settings.style, settings.horizontalPosition, settings.offsetX, settings.offsetY, state, alertActive, fsSlide, stripConcealed, fullDockedConcealed]
   );
 
   // ====== 关键：带平滑动画的 OS 窗口尺寸/位置过渡 ======
@@ -1286,7 +1298,9 @@ export default function Island() {
     // 刻意**不用** transform 做"缩小"：inner 上挂着 backdrop-filter（毛玻璃），
     // 而给祖先加 transform 会改变 backdrop 的取样根，有把玻璃效果弄坏的风险；
     // 而这段动效本身已经有"整窗上滑"提供位移，再加缩放收益很小、风险不小。
-    opacity: fsFade || (minimalConcealed && !stripConcealed) ? 0 : 1,
+    // 贴边完全隐藏不在这里淡：它靠 inner 高度收起（见 fullDockedConcealed），
+    // 否则整块先淡没、高度动画就白做了。
+    opacity: fsFade || (minimalConcealed && !stripConcealed && !fullDockedConcealed) ? 0 : 1,
     // 收拢期间别留下"透明但能点"的假命中区；最小态隐藏同理（真正拦住点击的是窗口级穿透）
     cursor: fsCollapsed || minimalConcealed ? "default" : "pointer",
     pointerEvents: minimalConcealed ? "none" : undefined,
@@ -1300,7 +1314,7 @@ export default function Island() {
       `right ${geoMs}ms var(--ease-out)`,
       `bottom ${geoMs}ms var(--ease-out)`,
       `left ${geoMs}ms var(--ease-out)`,
-      `opacity ${fsAnimMs}ms var(--ease-out)`,
+      `opacity ${geoMs}ms var(--ease-out)`,
       "overflow 0ms",
     ].join(", "),
   };
@@ -1314,10 +1328,14 @@ export default function Island() {
   const innerPad = isExpandedLayout ? 3 : 2;
   const innerStyle: React.CSSProperties = {
     position: "absolute",
-    top: floating ? innerPad : 0,
+    // 贴着屏幕顶边的形态（条状 / 贴边完全隐藏）不再留 innerPad，否则条与上沿之间
+    // 会透出一条 2px 的缝。
+    top: floating && !stripConcealed && !fullDockedConcealed ? innerPad : 0,
     left: innerPad,
     right: innerPad,
     bottom: innerPad,
+    // 贴边完全隐藏：高度已经缩到 STRIP_H，再把岛体淡掉，展开时就是"长出来"。
+    opacity: fullDockedConcealed ? 0 : 1,
     borderRadius: radius,
     backgroundColor: bgWithAlpha,
     backdropFilter: "blur(20px)",
@@ -1372,6 +1390,7 @@ export default function Island() {
       `left ${geoMs}ms var(--ease-out)`,
       "background-color 180ms ease",
       "border-color 180ms ease",
+      `opacity ${geoMs}ms var(--ease-out)`,
     ].join(", "),
   };
 
@@ -1393,9 +1412,17 @@ export default function Island() {
           按用户要求"看起来像窗口的阴影像其他状态一样"，移除该装饰边框。 */}
 
       <div style={innerStyle}>
-        {/* 条状隐藏：不渲染内容，inner 自己（背景 + 描边 + 圆角）就是那条细提示 */}
-        {!stripConcealed && (
-          <>
+        {/* 条状隐藏：内容整体淡掉，inner 自己（背景 + 描边 + 圆角）就是那条细提示。
+            不卸载内容 —— 展开时直接淡入，避免"内容瞬间蹦出来"的感觉。 */}
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            opacity: stripConcealed ? 0 : 1,
+            transition: `opacity ${geoMs}ms var(--ease-out)`,
+            pointerEvents: stripConcealed ? "none" : undefined,
+          }}
+        >
         {/* 统一的悬浮提示层：控件的 title 全部换成 data-tip，由它绘制（四态共用）。
             zIndex 50 高于内容层与提醒层，四条边越界都会自动钳回岛体内。 */}
         <IslandTooltip />
@@ -1493,8 +1520,7 @@ export default function Island() {
             <NotificationAlert ref={alertMeasureRef} item={alertItem} />
           </div>
         )}
-          </>
-        )}
+        </div>
       </div>
     </div>
   );
