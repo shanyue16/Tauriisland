@@ -76,6 +76,9 @@ windows = { version = "0.58", features = [
   # Win32::Graphics::Gdi —— 缺任一个都只会报 unresolved import，按名字查不到原因。
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  # 显示器友好名称：GetDisplayConfigBufferSizes/QueryDisplayConfig/DisplayConfigGetDeviceInfo
+  # 与 DISPLAYCONFIG_* 全在 Win32::Devices::Display 下（Windows 设置里的「PM1402」来自这里）。
+  "Win32_Devices_Display",
   # 微信/飞书 UIA 读取：IUIAutomation / CUIAutomation8 / IUIAutomationCacheRequest /
   # FindAllBuildCache 全部在 Win32::UI::Accessibility 下（COM 接口）。
   # ⚠️ 不是 UI_UIAutomation / UI_UIAutomationClient —— 那两个是 WinRT 的

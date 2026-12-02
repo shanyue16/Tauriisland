@@ -63,8 +63,13 @@ const POLL_MS: u64 = 500;
 /// 也不能让岛一直盖在全屏应用上。
 const HIDE_DEADLINE_MS: u64 = 1200;
 
-/// 功能总开关（由前端设置同步过来）。默认 `true`，与 `DEFAULT_SETTINGS.hideOnFullscreen` 一致。
-static ENABLED: AtomicBool = AtomicBool::new(true);
+/// 功能总开关（由前端设置同步过来）。
+///
+/// 默认 **false**：前端 store hydrate 之前会先用默认值推一次，若这里默认 true，
+/// 用户明明关着「全屏时隐藏」也会在启动/新建镜像岛的一瞬间被藏起来
+/// （2026-12-02 多显示器实测：选中第二台显示器后两块岛一起消失）。
+/// 等主岛把真实设置推过来再启用。
+static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// 当前是否**由本模块**把窗口藏起来了。
 ///
@@ -337,9 +342,9 @@ fn hide_now(app: &AppHandle) {
     if HIDDEN.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    crate::boot_log::info("fullscreen", "hide_now islands");
+    // 多显示器多选时每一块岛都要一起收起来，不能只藏主窗口。
+    crate::island_windows::hide_all(app);
 }
 
 /// 判定到全屏：只**挂起**隐藏请求并发事件，把真正的 hide 让给前端的出场动画。
@@ -376,13 +381,11 @@ fn restore(app: &AppHandle) {
     // 先撤掉还没落地的隐藏请求：全屏可能正好在前端动画跑到一半时结束了。
     *PENDING.lock().unwrap() = None;
     if HIDDEN.swap(false, Ordering::SeqCst) {
+        crate::boot_log::info("fullscreen", "restore islands");
         // 快捷键手动隐藏优先：全屏检测不得把用户藏起来的岛抢回来
         // （规格硬约束；否则 Alt+C 藏好后看个 PPT 回来岛又自己蹦出来）。
         if !crate::hotkeys::is_manual_hidden() {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_always_on_top(true);
-            }
+            crate::island_windows::show_all(app);
         }
     }
     // 无论刚才是否真的藏过都要发：出场动画可能只跑到一半（窗口还没 hide），
@@ -472,6 +475,14 @@ pub fn spawn_watcher(app: AppHandle) {
                 continue;
             }
             was_fullscreen = fullscreen;
+
+            // 诊断：多显示器/多窗口下出现「岛忽然被藏起来」时需要知道是谁判的全屏。
+            if fullscreen {
+                let line = format!(
+                    "detect quns={quns} scan_hit={scan_hit} streaks={scan_streak}/{quns_streak}"
+                );
+                crate::boot_log::info("fullscreen", &line);
+            }
 
             if fullscreen {
                 request_hide(&app);

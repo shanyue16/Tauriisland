@@ -410,8 +410,8 @@ pub(crate) fn toggle_island(app: &AppHandle) {
             crate::show_or_create_island(&inner);
             return;
         }
-        if let Some(window) = inner.get_webview_window("main") {
-            let _ = window.hide();
+        if let Some(_window) = inner.get_webview_window("main") {
+            crate::island_windows::hide_all(&inner);
             MANUAL_HIDDEN.store(true, Ordering::SeqCst);
         }
     });

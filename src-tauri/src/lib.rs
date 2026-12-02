@@ -10,6 +10,7 @@ mod hotkeys;
 mod http_bridge;
 mod icons;
 mod island_reveal;
+mod island_windows;
 mod memwatch;
 mod notifications;
 mod single_instance;
@@ -106,7 +107,14 @@ async fn seek_music(position: f64, whitelist: Option<Vec<String>>) -> Result<(),
 #[serde(rename_all = "camelCase")]
 struct MonitorInfo {
     key: String,
+    /// 系统设备名（`\\.\DISPLAY1`），只在友好名称为空时给用户看
     name: String,
+    /// 显示器型号名（EDID 里的友好名称，如 `DELL U2419H`），
+    /// 与 Windows 设置 → 显示 里显示的名称一致；读不到时为 None
+    friendly_name: Option<String>,
+    /// 是否内置屏（笔记本屏幕）。内置屏通常没有 EDID 型号名，
+    /// Windows 设置里显示为「内部显示器」，前端据此补这个名字。
+    internal: bool,
     /// 物理坐标（虚拟桌面坐标系，可能为负 —— 副屏在主屏左边/上边时）
     x: i32,
     y: i32,
@@ -118,6 +126,103 @@ struct MonitorInfo {
 
 fn monitor_key(name: &str, w: u32, h: u32, x: i32, y: i32) -> String {
     format!("{name}@{w}x{h}+{x},{y}")
+}
+
+/// 显示器物理矩形 (x, y, width, height)。
+type MonitorRect = (i32, i32, u32, u32);
+/// 友好名称 + 是否为内置屏。
+type MonitorFriendly = (Option<String>, bool);
+
+/// 枚举显示器的友好名称：物理矩形 (x, y, width, height) → Windows 设置里显示的型号名。
+///
+/// `EnumDisplayDevicesW` 第二级拿到的是 `Generic PnP Monitor`，和 Windows 设置里
+/// 「显示器 2: PM1402」对不上。Windows 设置用的是 `QueryDisplayConfig` 里的
+/// `DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorFriendlyDeviceName`，这里走同一条路：
+/// 只取活动路径，用源模式的位置和像素尺寸当 key，跟 Tauri 的 Monitor 对上。
+#[cfg(windows)]
+fn friendly_monitor_names() -> std::collections::HashMap<MonitorRect, MonitorFriendly> {
+    use windows::Win32::Devices::Display::{
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
+        DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_MODE_INFO,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
+    };
+    use windows::Win32::Foundation::WIN32_ERROR;
+
+    fn wide(raw: &[u16]) -> String {
+        let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+        String::from_utf16_lossy(&raw[..end])
+    }
+
+    let mut map = std::collections::HashMap::new();
+    let mut path_count = 0u32;
+    let mut mode_count = 0u32;
+    // SAFETY: 两个计数指针都是有效 u32。
+    if unsafe {
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+    } != WIN32_ERROR(0)
+    {
+        return map;
+    }
+    // 这两个结构是纯 POD（无字符串/指针成员），用零初始化交给系统填。
+    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
+        (0..path_count).map(|_| unsafe { std::mem::zeroed() }).collect();
+    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
+        (0..mode_count).map(|_| unsafe { std::mem::zeroed() }).collect();
+    // SAFETY: 数组长度来自上一句的计数，QueryDisplayConfig 只写这些槽位。
+    if unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+    } != WIN32_ERROR(0)
+    {
+        return map;
+    }
+    paths.truncate(path_count as usize);
+    for path in &paths {
+        // SAFETY: modeInfoIdx 与 sourceMode 同属一次 QueryDisplayConfig 填充的路径，
+        // 活动路径上 source 模式一定有效。
+        let idx = unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize;
+        if idx >= modes.len() {
+            continue;
+        }
+        // SAFETY: idx 来自同一次 QueryDisplayConfig 的结果，活动路径一定是 source 模式。
+        let source = unsafe { modes[idx].Anonymous.sourceMode };
+        let mut target: DISPLAYCONFIG_TARGET_DEVICE_NAME = unsafe { std::mem::zeroed() };
+        target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        target.header.size = std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+        target.header.adapterId = path.targetInfo.adapterId;
+        target.header.id = path.targetInfo.id;
+        // SAFETY: header 已按结构体大小与类型填好，adapterId/id 来自同一次查询。
+        if unsafe { DisplayConfigGetDeviceInfo(&mut target.header) } != 0 {
+            continue;
+        }
+        let friendly = wide(&target.monitorFriendlyDeviceName);
+        // 内置屏（笔记本屏幕）通常没有 EDID 型号名，Windows 设置里叫「内部显示器」。
+        // 内置屏的输出技术可能是 INTERNAL，也可能是嵌入式 eDP/LVDS，都算内置。
+        let technology = path.targetInfo.outputTechnology;
+        let internal = technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+            || technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+            || technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+            || technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS;
+        map.insert(
+            (
+                source.position.x,
+                source.position.y,
+                source.width,
+                source.height,
+            ),
+            (if friendly.is_empty() { None } else { Some(friendly) }, internal),
+        );
+    }
+    map
 }
 
 /// 枚举显示器。前端「位置 → 多显示器支持」打开后用它渲染复选列表。
@@ -144,6 +249,11 @@ async fn list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
     let monitors = window
         .available_monitors()
         .map_err(|e| format!("枚举显示器失败: {e}"))?;
+    #[cfg(windows)]
+    let friendly = friendly_monitor_names();
+    #[cfg(not(windows))]
+    let friendly: std::collections::HashMap<MonitorRect, MonitorFriendly> =
+        std::collections::HashMap::new();
     Ok(monitors
         .iter()
         .enumerate()
@@ -155,8 +265,14 @@ async fn list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
                 .cloned()
                 .unwrap_or_else(|| format!("显示器 {}", i + 1));
             let key = monitor_key(&name, size.width, size.height, pos.x, pos.y);
+            let (friendly_name, internal) = friendly
+                .get(&(pos.x, pos.y, size.width, size.height))
+                .cloned()
+                .unwrap_or((None, false));
             MonitorInfo {
                 primary: primary_key.as_deref() == Some(key.as_str()),
+                friendly_name,
+                internal,
                 key,
                 name,
                 x: pos.x,
@@ -177,15 +293,32 @@ fn set_minimal_hidden_mode(mode: String) {
     island_reveal::set_mode(&mode);
 }
 
-/// 最小态隐藏期间让主窗口对鼠标透明（点击穿透），避免 220×56 的透明块挡住桌面。
+/// 最小态隐藏期间让**调用它的那块岛**对鼠标透明（点击穿透），避免透明块挡住桌面。
+///
+/// 每块岛各自判断隐藏/唤起，所以穿透也是逐窗口的 —— 不能一次改全部，
+/// 否则一块藏起来会把另一块正显示着的岛也变成点不到。
 #[tauri::command]
-fn set_island_click_through(app: AppHandle, ignore: bool) -> Result<(), String> {
-    let Some(window) = app.get_webview_window("main") else {
-        return Ok(());
-    };
-    window
-        .set_ignore_cursor_events(ignore)
-        .map_err(|e| format!("set_ignore_cursor_events: {e}"))
+fn set_island_click_through(window: tauri::WebviewWindow, ignore: bool) {
+    let _ = window.set_ignore_cursor_events(ignore);
+}
+
+/// 多显示器多选：按设置里的显示器 key 列表增删镜像岛窗口（index 0 = main）。
+///
+/// 由前端在设置变化时调用；幂等，重复调用只会补齐/收掉差额窗口。
+#[tauri::command]
+fn sync_island_windows(app: AppHandle, keys: Vec<String>) {
+    // 同步命令在 Tauri 里跑在主线程上，而 WebviewWindowBuilder::build() 本身要派发到
+    // 事件循环再等结果 —— 主线程上等它就是死锁（日志会停在 create_secondary）。
+    // 放到独立线程里调用，build() 的派发流程才走得通。
+    std::thread::spawn(move || island_windows::sync(&app, keys));
+}
+
+/// 当前窗口负责哪台显示器（来自 `sync_island_windows` 的映射）。
+///
+/// `main` → 第 0 台；`island-N` → 第 N 台；`None` = 没开多选 / 跟随窗口所在显示器。
+#[tauri::command]
+fn island_monitor_for_window(window: tauri::WebviewWindow) -> Option<String> {
+    island_windows::monitor_for_window(window.label())
 }
 
 /// 查询 sidecar 运行状态 — 保留命令名但返回 disabled。
@@ -545,6 +678,7 @@ fn chat_status() -> Vec<chat::SourceStatus> {
 /// 但"关了开关却要等下一次全屏切换才回来"是不可接受的。
 #[tauri::command]
 fn set_fullscreen_hide(app: tauri::AppHandle, enabled: bool) {
+    boot_log::info("fullscreen", &format!("set_enabled enabled={enabled}"));
     fullscreen::set_enabled(&app, enabled);
 }
 
@@ -626,6 +760,8 @@ pub fn run() {
             list_monitors,
             set_minimal_hidden_mode,
             set_island_click_through,
+            sync_island_windows,
+            island_monitor_for_window,
             sidecar_status,
             get_notifications,
             check_notifications,
@@ -823,6 +959,7 @@ fn show_or_create_island(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
+        island_windows::show_secondaries(app);
         return;
     }
 
@@ -848,6 +985,7 @@ fn show_or_create_island(app: &AppHandle) {
         Ok(window) => {
             let _ = window.show();
             let _ = window.set_focus();
+            island_windows::show_secondaries(app);
         }
         Err(e) => boot_log::error("window", &format!("重建 main 窗口失败: {e}")),
     }

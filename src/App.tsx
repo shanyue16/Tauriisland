@@ -217,7 +217,45 @@ function useMemWatchSync() {
   }, []);
 }
 
+/**
+ * 多显示器多选：把选中的显示器同步给 Rust，由它增删镜像岛窗口。
+ *
+ * 岛窗口和设置窗口都会执行 —— 幂等，谁先拿到设置谁先补窗口，不会重复创建。
+ * 不选任何显示器（或关掉多选）= 只有 main 一块，沿用旧行为。
+ */
+function useIslandWindowsSync() {
+  useEffect(() => {
+    // 镜像岛（island-1…）只消费窗口分配结果，不负责增删窗口：
+    // 它们自己的 store 在设置加载完成前是默认值（monitorKeys 空），
+    // 一旦参与 sync 就会把刚建好的窗口又关掉。
+    if (currentWindowLabel().startsWith("island-")) return;
+    let cancelled = false;
+    let applied: string | null = null;
+
+    const apply = () => {
+      if (cancelled) return;
+      const { multiMonitor, monitorKeys } = useSettings.getState().settings;
+      const keys = multiMonitor ? monitorKeys ?? [] : [];
+      const key = keys.join("|");
+      if (applied === key) return;
+      applied = key;
+      void invoke("sync_island_windows", { keys }).catch((e) => {
+        console.error("sync_island_windows failed:", e);
+      });
+    };
+
+    void settingsReady.then(apply);
+    const unsubscribe = useSettings.subscribe(apply);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+}
+
 export default function App() {
+  useIslandWindowsSync();
   // 设置窗口与岛是同一份 bundle：按 label 分流，岛的那棵挂 HTTP 桥同步
   if (currentWindowLabel() === "settings") return <SettingsWindow />;
   return <IslandRoot />;

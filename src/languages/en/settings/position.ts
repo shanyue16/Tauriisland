@@ -22,7 +22,8 @@ export const position: Dict = {
   "settings.position.reset": "Reset offsets",
   "settings.position.sectionOffset": "Fine tune",
   "settings.position.monitors": "Monitors",
-  "settings.position.monitorsHint": "None selected = follow the island's current monitor; with a selection the island sits on the first selected monitor",
+  "settings.position.monitorsHint": "None selected = follow the island's current monitor; with N selected, one island shows on each of them",
   "settings.position.monitorsEmpty": "Unable to list monitors",
   "settings.position.monitorsPrimary": "Primary",
+  "settings.position.monitorsInternal": "Internal display",
 };

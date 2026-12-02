@@ -3,13 +3,15 @@
 //! 为什么不是前端做：隐藏后的窗口对鼠标透明（`set_ignore_cursor_events(true)`）或被压到
 //! 6px 高，前端收不到 mouseenter/mousemove，只有 Rust 能拿到真实光标位置。
 //!
-//! 一条常驻轮询线程（120ms）读 `GetCursorPos`，命中「屏幕顶边 4px 内 + 岛的水平范围」时
-//! emit `island://top-edge { inside: true }`；指针离开顶边且不在窗口上时 emit false。
-//! 前端收到 true 就临时显示岛、收到 false 后再延时收起（延迟在前端做，便于和动效同步）。
+//! 一条常驻轮询线程（120ms）读 `GetCursorPos`，对**每一块岛窗口**分别命中
+//! 「屏幕顶边 4px 内 + 岛的水平范围」时 emit `island://top-edge { label, inside }`；
+//! 指针离开顶边且不在窗口上时 emit false。前端只处理 `label` 是自己的那些事件，
+//! 收到 true 就临时显示岛、收到 false 后再延时收起（延迟在前端做，便于和动效同步）。
 //!
 //! 不新建进程、无窗口句柄持有：`run()` 返回即随进程结束。
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -20,8 +22,6 @@ const POLL_MS: u64 = 120;
 
 /// 0 = off，1 = full，2 = strip（与前端 `settings.minimalHidden` 对应）
 static MODE: AtomicU8 = AtomicU8::new(0);
-/// 上一次广播的「指针在热区/窗口上」状态，只在翻转时 emit，避免 8Hz 事件刷屏。
-static REVEALED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_mode(mode: &str) {
     let v = match mode {
@@ -30,10 +30,6 @@ pub fn set_mode(mode: &str) {
         _ => 0,
     };
     MODE.store(v, Ordering::SeqCst);
-    if v == 0 {
-        // 关掉隐藏时把状态归零，下次打开不会因为旧值卡在「已显示」。
-        REVEALED.store(false, Ordering::SeqCst);
-    }
 }
 
 #[cfg(windows)]
@@ -60,46 +56,57 @@ fn in_edge_zone(cx: i32, cy: i32, left: i32, right: i32, monitor_top: i32) -> bo
 }
 
 pub fn spawn_watcher(app: AppHandle) {
+    // 每个窗口上一次广播的状态（按 label 分开，只在翻转时 emit，避免 8Hz 事件刷屏）。
+    let mut revealed: HashMap<String, bool> = HashMap::new();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(POLL_MS));
 
         if MODE.load(Ordering::SeqCst) == 0 {
+            revealed.clear();
             continue;
         }
-        let Some(window) = app.get_webview_window("main") else {
-            continue;
-        };
-        let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
-            continue;
-        };
         let Some((cx, cy)) = cursor_pos() else {
             continue;
         };
 
-        let left = pos.x;
-        let right = pos.x + size.width as i32;
-        let bottom = pos.y + size.height as i32;
-        // 岛所在显示器的顶边（多显示器时不是永远 0）。拿不到显示器就不判顶边。
-        let monitor_top = window
-            .current_monitor()
-            .ok()
-            .flatten()
-            .map(|m| m.position().y)
-            .unwrap_or(0);
+        let mut alive: HashSet<String> = HashSet::new();
+        for label in crate::island_windows::island_labels(&app) {
+            let Some(window) = app.get_webview_window(&label) else {
+                continue;
+            };
+            let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+                continue;
+            };
+            let left = pos.x;
+            let right = pos.x + size.width as i32;
+            let bottom = pos.y + size.height as i32;
+            // 岛所在显示器的顶边（多显示器时不是永远 0）。拿不到显示器就不判顶边。
+            let monitor_top = window
+                .current_monitor()
+                .ok()
+                .flatten()
+                .map(|m| m.position().y)
+                .unwrap_or(0);
 
-        // 顶边热区：y 在屏幕顶边 4px 内，x 落在岛的水平范围（各放宽 8px 好点）。
-        let edge = in_edge_zone(cx, cy, left, right, monitor_top);
-        // 已经显示出来时，把「指针在窗口矩形内」也算作热区：否则指针往下挪到岛体上
-        // 就立刻判为离开、1s 后把用户正在看的岛藏起来。
-        let revealed = REVEALED.load(Ordering::SeqCst);
-        let over_window =
-            revealed && cx >= left && cx <= right && cy >= pos.y && cy <= bottom;
+            // 顶边热区：y 在屏幕顶边 4px 内，x 落在岛的水平范围（各放宽 8px 好点）。
+            let edge = in_edge_zone(cx, cy, left, right, monitor_top);
+            // 已经显示出来时，把「指针在窗口矩形内」也算作热区：否则指针往下挪到岛体上
+            // 就立刻判为离开、1s 后把用户正在看的岛藏起来。
+            let was = *revealed.get(&label).unwrap_or(&false);
+            let over_window =
+                was && cx >= left && cx <= right && cy >= pos.y && cy <= bottom;
 
-        let inside = edge || over_window;
-        if inside != revealed {
-            REVEALED.store(inside, Ordering::SeqCst);
-            let _ = app.emit("island://top-edge", serde_json::json!({ "inside": inside }));
+            let inside = edge || over_window;
+            if inside != was {
+                revealed.insert(label.clone(), inside);
+                let _ = app.emit(
+                    "island://top-edge",
+                    serde_json::json!({ "label": label, "inside": inside }),
+                );
+            }
+            alive.insert(label);
         }
+        revealed.retain(|label, _| alive.contains(label));
     });
 }
 

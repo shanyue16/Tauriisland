@@ -10,6 +10,10 @@ import { invoke } from "@tauri-apps/api/core";
 export interface MonitorInfo {
   key: string;
   name: string;
+  /** EDID 友好名称（如 `DELL U2419H`），与 Windows 设置 → 显示 中的名称一致；读不到为 null */
+  friendlyName?: string | null;
+  /** 是否内置屏：内置屏通常没有型号名，Windows 设置里显示为「内部显示器」 */
+  internal?: boolean;
   x: number;
   y: number;
   width: number;

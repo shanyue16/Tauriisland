@@ -231,7 +231,7 @@ export default function PositionSettings() {
           onChange={(v) => updateSettings({ multiMonitor: v })}
         />
         {/* 多显示器多选：打开「多显示器支持」后列出所有显示器，勾选岛显示在哪台（可多选）。
-            不勾 = 跟随当前显示器；勾了则岛摆在第一台选中的那台上（「只控制显示位置」）。 */}
+            勾了几台就在几台上各摆一块岛；不勾 = 跟随窗口当前所在的显示器。 */}
         {settings.multiMonitor && (
           <div className="space-y-1.5 pt-1">
             <div className="text-[11px] opacity-60">{t("settings.position.monitors")}</div>
@@ -242,12 +242,18 @@ export default function PositionSettings() {
                 const selected = settings.monitorKeys.includes(m.key);
                 const logicalW = Math.round(m.width / (m.scaleFactor || 1));
                 const logicalH = Math.round(m.height / (m.scaleFactor || 1));
+                // 优先显示 EDID 友好名称（与 Windows 设置 → 显示 一致）；内置屏没有型号名，
+                // Windows 设置里叫「内部显示器」，这里补同样的名字，设备名作副标题。
+                const title =
+                  m.friendlyName ||
+                  (m.internal ? t("settings.position.monitorsInternal") : m.name);
                 return (
                   <button
                     key={m.key}
                     type="button"
                     aria-pressed={selected}
                     onClick={() => toggleMonitor(m.key)}
+                    title={m.key}
                     className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left text-[11px] transition-all"
                     style={{
                       background: selected ? theme.cardBg : "transparent",
@@ -257,8 +263,16 @@ export default function PositionSettings() {
                       cursor: "pointer",
                     }}
                   >
-                    <span className="flex-1 truncate">{m.name}</span>
-                    <span className="tabular-nums opacity-50">
+                    <span className="min-w-0 flex-1 leading-tight">
+                      <span className="block truncate">{title}</span>
+                      {m.friendlyName && (
+                        <span className="block truncate text-[10px] opacity-40">{m.name}</span>
+                      )}
+                      {!m.friendlyName && m.internal && (
+                        <span className="block truncate text-[10px] opacity-40">{m.name}</span>
+                      )}
+                    </span>
+                    <span className="tabular-nums opacity-50 shrink-0">
                       {logicalW}×{logicalH}
                     </span>
                     {m.primary && (

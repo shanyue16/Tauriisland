@@ -1,8 +1,23 @@
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { NotificationItem, RawNotificationItem } from '../types/notification';
 import { fromRaw } from '../types/notification';
 import { useIncomingNotifications } from '../stores/incomingNotifications';
 import { sendNotificationUnchecked } from './notify';
+
+/**
+ * 系统通知只由主窗口发。
+ *
+ * 多显示器多选后每块屏一个岛窗口，都会收到同一个 `notifications://system-notify`
+ * 广播；不拦的话每块屏各弹一次 Windows toast。
+ */
+function isPrimaryIslandWindow(): boolean {
+  try {
+    return getCurrentWindow().label === 'main';
+  } catch {
+    return true;
+  }
+}
 
 /**
  * 把桥事件 payload 规整成前端 `NotificationItem`。
@@ -86,6 +101,7 @@ export function listenBridge(onNew?: (item: NotificationItem) => void): () => vo
   // 不再经过设置页「通知 → 发送通知」总开关。
   unlisteners.push(
     listen<{ title?: unknown; body?: unknown }>('notifications://system-notify', (event) => {
+      if (!isPrimaryIslandWindow()) return;
       const title = typeof event.payload?.title === 'string' ? event.payload.title : '';
       if (!title.trim()) return;
       const body = typeof event.payload?.body === 'string' ? event.payload.body : undefined;

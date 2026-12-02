@@ -152,6 +152,14 @@ export default function Island() {
   const { settings, state, setState, currentPage, setCurrentPage } =
     useSettings();
   const { t } = useI18n();
+
+  /**
+   * 多显示器多选：镜像岛窗口（`island-1`…）和主窗口（`main`）加载同一份前端，
+   * 靠窗口 label 区分「我是哪一块」。全局副作用（注册快捷键、发系统通知、闹钟声）
+   * 只由主窗口做，否则每多一台显示器就多发一份通知/多响一次。
+   */
+  const windowLabel = appWindow.label;
+  const isPrimaryIsland = windowLabel === "main";
   // 共享天气数据源 —— 一处 fetch, minimal/medium 两态共用
   const { data: weatherData } = useWeather();
   // 共享音乐数据源
@@ -279,6 +287,45 @@ export default function Island() {
    * 只有用户勾了显示器才会改变摆放基准（见 getTargetPos）。
    */
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  /**
+   * 本窗口负责的显示器 key（多显示器多选）。
+   *
+   * `main` 拿第 1 台、`island-N` 拿第 N+1 台；`null` = 没开多选 / 跟随当前显示器。
+   * Rust 在窗口创建时把映射写进静态变量，这里启动时问一次，之后靠
+   * `islands://assigned`（勾选顺序变化）重新问。
+   */
+  const [assignedMonitor, setAssignedMonitor] = useState<string | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    const refresh = () => {
+      void invoke<string | null>("island_monitor_for_window")
+        .then((key) => {
+          if (!disposed) setAssignedMonitor(key);
+        })
+        .catch(() => {
+          /* 旧构建没有该命令：退化为跟随当前显示器 */
+        });
+    };
+
+    refresh();
+    void listen("islands://assigned", refresh)
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        /* 非 Tauri 环境忽略 */
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+    // 勾选顺序/台数变化时重新问一次（Rust 已经按新列表重建过窗口）
+  }, [(settings.monitorKeys ?? []).join("|"), settings.multiMonitor]);
+
   useEffect(() => {
     let disposed = false;
     void listMonitors().then((list) => {
@@ -301,7 +348,9 @@ export default function Island() {
   }, [(settings.monitorKeys ?? []).join("|"), settings.multiMonitor]);
 
   // 把隐藏模式同步给 Rust 检测线程。off 时不轮询；启动也跑一次覆盖静态默认值。
+  // 同样只由主岛推（镜像岛未 hydrate 的默认 off 会把用户设的 strip/full 拨回去）。
   useEffect(() => {
+    if (!isPrimaryIsland) return;
     void invoke("set_minimal_hidden_mode", { mode: settings.minimalHidden }).catch(() => {
       /* 命令不可用（旧构建）时保持 Rust 侧默认 off，等于不启用该功能 */
     });
@@ -311,8 +360,10 @@ export default function Island() {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    void listen<{ inside: boolean }>("island://top-edge", (e) => {
+    void listen<{ label?: string; inside: boolean }>("island://top-edge", (e) => {
       if (disposed) return;
+      // 多显示器多选时 Rust 对每块岛分别判定，只处理发给自己这块的。
+      if (e.payload?.label && e.payload.label !== windowLabel) return;
       if (e.payload?.inside) {
         if (revealTimerRef.current !== null) {
           window.clearTimeout(revealTimerRef.current);
@@ -346,7 +397,9 @@ export default function Island() {
 
   // 把开关同步给 Rust 检测线程。启动时也跑一次 —— 用户持久化过 `false` 的话，
   // Rust 的静态默认值（true）必须被覆盖，否则关了的功能下次启动又生效。
+  // 只由主岛推：镜像岛刚挂载时 store 还没 hydrate，会拿默认值把开关又拨成 true。
   useEffect(() => {
+    if (!isPrimaryIsland) return;
     void invoke("set_fullscreen_hide", { enabled: settings.hideOnFullscreen }).catch(() => {
       /* 命令不可用（旧构建）时保持 Rust 侧默认值即可，不必打扰用户 */
     });
@@ -357,6 +410,8 @@ export default function Island() {
   // Rust 发 hotkey://error 事件；快捷键设置页挂载时会重推一遍注册，
   // 把错误拉到它的监听期间显示出来。
   useEffect(() => {
+    // 镜像岛不注册快捷键：全局快捷键是进程级的，多窗口重复注册会互相顶掉。
+    if (!isPrimaryIsland) return;
     void invoke("set_hotkeys", {
       quit: normalizeHotkey(settings.hotkeyQuit, settings.distinguishSideKeys),
       toggle: normalizeHotkey(settings.hotkeyToggle, settings.distinguishSideKeys),
@@ -495,15 +550,19 @@ export default function Island() {
       const time = event.allDay ? t("schedule.allDay") : formatHm(start);
       const body = [time, event.location, event.notes].filter(Boolean).join(" · ");
 
-      void sendNotification({
-        title: event.title,
-        body,
-        tag: `schedule:${event.id}:${occurrence.occurrenceDate}`,
-        route: "calendar",
-      });
-      // 闹钟开启 → 循环闹铃；否则只播一声通知音（用户给了素材：prompt sound / clock sound）
-      if (event.alarmEnabled) startAlarm();
-      else playPromptSound();
+      // 系统通知与提示音只由主窗口发：镜像岛也各自跑日程检查，
+      // 不拦的话两块屏会各弹一条、闹钟声还会叠在一起。
+      if (isPrimaryIsland) {
+        void sendNotification({
+          title: event.title,
+          body,
+          tag: `schedule:${event.id}:${occurrence.occurrenceDate}`,
+          route: "calendar",
+        });
+        // 闹钟开启 → 循环闹铃；否则只播一声通知音（用户给了素材：prompt sound / clock sound）
+        if (event.alarmEnabled) startAlarm();
+        else playPromptSound();
+      }
 
       if (fullscreenHiddenRef.current) return;
 
@@ -631,15 +690,39 @@ export default function Island() {
   // 计算目标位置
   const getTargetPos = useCallback(
     (w: number, h: number, fsHidden: boolean) => {
-      // 多显示器多选：勾了显示器就以「第一台选中的显示器」为摆放基准（逻辑像素矩形，
-      // 副屏在主屏左边/上边时原点为负）；没勾则沿用 window.screen，行为与旧版一致。
-      const selectedKey = settings.multiMonitor
+      // 多显示器多选：本窗口有指定显示器就用它（main = 第 1 台，island-N = 第 N+1 台）；
+      // 没有指定（没开多选 / 刚落地的旧构建）则跟随窗口当前所在的显示器。
+      // 后者不能再用 `window.screen.width` 当矩形——它只给宽度、没有原点，
+      // 岛一旦在副屏上，取消勾选后会被算到主屏的中间偏左（用户反馈的位置错位）。
+      // `screen.availLeft/availTop` 给的是当前屏幕在虚拟桌面中的左上角（CSS 逻辑像素）。
+      const screenRef = window.screen as Screen & {
+        availLeft?: number;
+        availTop?: number;
+      };
+      const assigned = assignedMonitor
+        ? monitors.find((m) => m.key === assignedMonitor)
+        : undefined;
+      const fallbackSelected = settings.multiMonitor
         ? settings.monitorKeys.find((key) => monitors.some((m) => m.key === key))
         : undefined;
-      const selected = selectedKey ? monitors.find((m) => m.key === selectedKey) : undefined;
+      // 开了多选却一台都没勾：回到**主显示器**居中（用户反馈：取消全选后岛停在
+      // 原来的副屏位置、或者落在主屏中间偏左）。没开多选时仍跟随窗口所在显示器。
+      const primaryMonitor = settings.multiMonitor
+        ? monitors.find((m) => m.primary)
+        : undefined;
+      const selected = assigned
+        ? assigned
+        : fallbackSelected
+          ? monitors.find((m) => m.key === fallbackSelected)
+          : primaryMonitor;
       const mon = selected
         ? monitorRect(selected)
-        : { x: 0, y: 0, width: window.screen.width, height: window.screen.height };
+        : {
+            x: screenRef.availLeft ?? 0,
+            y: screenRef.availTop ?? 0,
+            width: screenRef.availWidth || window.screen.width,
+            height: screenRef.availHeight || window.screen.height,
+          };
       const screenW = mon.width;
       // 悬浮：顶部留 8px。
       // 贴边挂角：**岛体**顶边必须与屏幕顶边齐平（用户反馈"最上的边与桌面有一定距离"）。
@@ -694,7 +777,7 @@ export default function Island() {
       // 水平微调：两种形态都生效（"贴边"只管顶边，不限制水平）
       return { x: x + settings.offsetX, y };
     },
-    [settings.multiMonitor, settings.style, settings.horizontalPosition, settings.offsetX, settings.offsetY, settings.monitorKeys, monitors, state, alertActive, fsSlide, stripConcealed, fullDockedConcealed]
+    [settings.multiMonitor, settings.style, settings.horizontalPosition, settings.offsetX, settings.offsetY, settings.monitorKeys, monitors, assignedMonitor, state, alertActive, fsSlide, stripConcealed, fullDockedConcealed]
   );
 
   // ====== 关键：带平滑动画的 OS 窗口尺寸/位置过渡 ======
