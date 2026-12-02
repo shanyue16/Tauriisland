@@ -7,6 +7,9 @@ export const shortcuts: Dict = {
   "settings.shortcuts.toggle": "Hide / show island",
   "settings.shortcuts.hint": "Click a key box, then press a new combo (at least one modifier). Esc cancels.",
   "settings.shortcuts.recording": "Press a new combo…",
+  "settings.shortcuts.distinguishSide": "Distinguish left/right modifiers",
+  "settings.shortcuts.distinguishSideHint":
+    "When on, Ctrl / Alt / Shift / Win are distinguished by side; existing shortcuts use the left key",
   "settings.shortcuts.errorTitle": "Hotkey registration failed",
   "settings.shortcuts.search": "Search by name or shortcut",
   "settings.shortcuts.searchEmpty": "No matching shortcuts",

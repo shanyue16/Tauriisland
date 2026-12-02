@@ -26,6 +26,7 @@ import AudioWaveLine from "./AudioWaveLine";
 import LyricCrossfade from "./LyricCrossfade";
 import { useCoverAccent } from "../hooks/useCoverAccent";
 import { MOTION, PAGE_SHIFT, STATE_ORDER, easeOut, motionFactor, motionMs, prefersReducedMotion } from "../utils/motion";
+import { normalizeHotkey } from "../utils/hotkeys";
 import { useMotionDirection } from "../hooks/useMotionDirection";
 import { useWeather } from "../hooks/useWeather";
 import { useMusic } from "../hooks/useMusic";
@@ -328,12 +329,12 @@ export default function Island() {
   // 把错误拉到它的监听期间显示出来。
   useEffect(() => {
     void invoke("set_hotkeys", {
-      quit: settings.hotkeyQuit,
-      toggle: settings.hotkeyToggle,
+      quit: normalizeHotkey(settings.hotkeyQuit, settings.distinguishSideKeys),
+      toggle: normalizeHotkey(settings.hotkeyToggle, settings.distinguishSideKeys),
     }).catch(() => {
       /* 命令不可用（旧构建）时没有全局快捷键，不影响其它功能 */
     });
-  }, [settings.hotkeyQuit, settings.hotkeyToggle]);
+  }, [settings.hotkeyQuit, settings.hotkeyToggle, settings.distinguishSideKeys]);
 
   // 订阅 Rust 的全屏结论。窗口隐藏期间 WebView 照常跑 JS，所以这里能实时收到。
   useEffect(() => {

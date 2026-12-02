@@ -3,33 +3,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "../../stores/settings";
 import { useI18n } from "../../languages";
+import Toggle from "./Toggle";
+import {
+  comboFromEvent,
+  displayHotkey,
+  normalizeHotkey,
+  sidesFromCodes,
+} from "../../utils/hotkeys";
 
 type HotkeyField = "hotkeyQuit" | "hotkeyToggle";
-
-/**
- * 把一次按键事件组合成规范键位文本（如 "Alt+Shift+Z"）。
- *
- * 用 `e.code`（物理键位）而不是 `e.key`（随键盘布局/输入法变），保证
- * Alt+Z 在任何布局下都记作 "Alt+Z"。只认 A-Z / 0-9 / F1-F12（与 Rust
- * hotkeys.rs parse_combo 同一集合），且要求至少一个修饰键 —— 裸主键
- * 会被 RegisterHotKey 全局劫持，用户连字都打不了。
- * 不合法返回 null（继续等下一次按键）。
- */
-function comboFromEvent(e: KeyboardEvent): string | null {
-  const mods: string[] = [];
-  if (e.altKey) mods.push("Alt");
-  if (e.ctrlKey) mods.push("Ctrl");
-  if (e.shiftKey) mods.push("Shift");
-  if (e.metaKey) mods.push("Win");
-  const letter = /^Key([A-Z])$/.exec(e.code);
-  const digit = /^Digit([0-9])$/.exec(e.code);
-  const fn = /^F([1-9]|1[0-2])$/.exec(e.code);
-  const main = letter?.[1] ?? digit?.[1] ?? fn?.[0] ?? null;
-  if (!main || mods.length === 0) return null;
-  // 只有 Shift 的组合不能注册：Shift+A 就是打大写 A，全局劫持会把用户字都吃掉
-  if (mods.every((m) => m === "Shift")) return null;
-  return [...mods, main].join("+");
-}
 
 export default function ShortcutsSettings() {
   const { settings, updateSettings } = useSettings();
@@ -41,14 +23,16 @@ export default function ShortcutsSettings() {
   // 始终指向最新设置：录制结束恢复注册时要用当前值（闭包里的 settings 会旧）。
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  // 录制期间按住的物理键位码：用来判断 Ctrl/Alt/Shift/Win 按的是哪一侧
+  const pressedModCodesRef = useRef<Set<string>>(new Set());
 
   // 进本页时用当前键位重推一遍注册：注册失败只在注册瞬间发一次 hotkey://error，
   // 启动时那次失败没人听见 —— 重推一遍把错误拉到本页的监听期间显示出来。
   // 改键后的重注册由 Island 的 effect 负责，这里只在挂载时补一次。
   useEffect(() => {
     void invoke("set_hotkeys", {
-      quit: settings.hotkeyQuit,
-      toggle: settings.hotkeyToggle,
+      quit: normalizeHotkey(settings.hotkeyQuit, settings.distinguishSideKeys),
+      toggle: normalizeHotkey(settings.hotkeyToggle, settings.distinguishSideKeys),
     }).catch(() => {
       /* 命令不可用（旧构建）时无全局快捷键 */
     });
@@ -90,7 +74,10 @@ export default function ShortcutsSettings() {
     void invoke("set_hotkeys", { quit: "", toggle: "" }).catch(() => {});
     return () => {
       const s = settingsRef.current;
-      void invoke("set_hotkeys", { quit: s.hotkeyQuit, toggle: s.hotkeyToggle }).catch(() => {});
+      void invoke("set_hotkeys", {
+        quit: normalizeHotkey(s.hotkeyQuit, s.distinguishSideKeys),
+        toggle: normalizeHotkey(s.hotkeyToggle, s.distinguishSideKeys),
+      }).catch(() => {});
     };
   }, [recordingActive]);
 
@@ -98,6 +85,13 @@ export default function ShortcutsSettings() {
   // 避免按方向键选键时顺带翻了页。
   useEffect(() => {
     if (!recording) return;
+    // 先记录修饰键的物理侧，主键事件里用（同一阶段，先注册的先跑）
+    const trackDown = (e: KeyboardEvent) => {
+      pressedModCodesRef.current.add(e.code);
+    };
+    const trackUp = (e: KeyboardEvent) => {
+      pressedModCodesRef.current.delete(e.code);
+    };
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
@@ -105,7 +99,11 @@ export default function ShortcutsSettings() {
         setRecording(null);
         return;
       }
-      const combo = comboFromEvent(e);
+      const combo = comboFromEvent(
+        e,
+        sidesFromCodes(pressedModCodesRef.current),
+        useSettings.getState().settings.distinguishSideKeys
+      );
       if (!combo) return;
       // 录新键后旧错误已过时：先清掉，注册若再失败会由新事件补上
       setError(null);
@@ -113,8 +111,15 @@ export default function ShortcutsSettings() {
       else updateSettings({ hotkeyToggle: combo });
       setRecording(null);
     };
+    pressedModCodesRef.current.clear();
+    window.addEventListener("keydown", trackDown, true);
+    window.addEventListener("keyup", trackUp, true);
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", trackDown, true);
+      window.removeEventListener("keyup", trackUp, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
   }, [recording, updateSettings]);
 
   const rows: { field: HotkeyField; label: string }[] = [
@@ -125,10 +130,10 @@ export default function ShortcutsSettings() {
   // 搜索同时匹配名称与当前键位（"toggle" / "Alt+Z" 都能命中）
   const q = query.trim().toLowerCase();
   const shown = q
-    ? rows.filter(
-        ({ field, label }) =>
-          label.toLowerCase().includes(q) || settings[field].toLowerCase().includes(q)
-      )
+    ? rows.filter(({ field, label }) => {
+        const shown = displayHotkey(settings[field], settings.distinguishSideKeys);
+        return label.toLowerCase().includes(q) || shown.toLowerCase().includes(q);
+      })
     : rows;
 
   return (
@@ -147,6 +152,17 @@ export default function ShortcutsSettings() {
           color: "inherit",
         }}
       />
+
+      <div className="space-y-1">
+        <Toggle
+          label={t("settings.shortcuts.distinguishSide")}
+          value={settings.distinguishSideKeys}
+          onChange={(v) => updateSettings({ distinguishSideKeys: v })}
+        />
+        <p className="text-[10px] opacity-60 leading-relaxed pl-0.5">
+          {t("settings.shortcuts.distinguishSideHint")}
+        </p>
+      </div>
 
       <div>
         {shown.map(({ field, label }) => (
@@ -169,7 +185,9 @@ export default function ShortcutsSettings() {
                 cursor: "pointer",
               }}
             >
-              {recording === field ? t("settings.shortcuts.recording") : settings[field]}
+              {recording === field
+                ? t("settings.shortcuts.recording")
+                : displayHotkey(settings[field], settings.distinguishSideKeys)}
             </button>
           </div>
         ))}

@@ -380,6 +380,7 @@ function normalizeSettings(raw: unknown): Settings {
     // 快捷键：只保证是字符串（格式合法性交给 Rust parse_combo 判定并回报错误）
     hotkeyQuit: str(r.hotkeyQuit, d.hotkeyQuit),
     hotkeyToggle: str(r.hotkeyToggle, d.hotkeyToggle),
+    distinguishSideKeys: bool(r.distinguishSideKeys, d.distinguishSideKeys),
     // HTTP 回环桥
     httpBridgeEnabled: bool(r.httpBridgeEnabled, d.httpBridgeEnabled),
     httpBridgePort: num(r.httpBridgePort, d.httpBridgePort, 1024, 65535),

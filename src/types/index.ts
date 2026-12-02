@@ -278,6 +278,12 @@ export interface Settings {
    */
   hotkeyToggle: string;
   /**
+   * 全局快捷键是否区分左右修饰键（默认 false = 与旧行为一致，任一侧都触发）。
+   * 开启后录制会记成 "LCtrl+R" / "RCtrl+R"；已有 "Ctrl+R" 这类旧值按左键处理，
+   * 界面显示为左键，但存储字符串不变（Rust 侧 parse_combo 识别 L/R 前缀）。
+   */
+  distinguishSideKeys: boolean;
+  /**
    * HTTP 回环桥：是否启用。
    * 启用后外部应用可通过本地 HTTP 接口推送通知到岛。
    */
@@ -400,6 +406,8 @@ export const DEFAULT_SETTINGS: Settings = {
   // 全局快捷键（用户口径：ALT+Z 退出应用、ALT+C 隐藏/显示）
   hotkeyQuit: "Alt+Z",
   hotkeyToggle: "Alt+C",
+  // 默认不区分左右（旧配置的 Ctrl+X 依然任意一侧都触发；开启后旧值按左键处理）
+  distinguishSideKeys: false,
   // HTTP 回环桥：默认关闭，端口 32110
   httpBridgeEnabled: false,
   httpBridgePort: 32110,
