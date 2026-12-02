@@ -7,6 +7,13 @@ export type ThemeType = "dark" | "light";
 export type LanguageSetting = "auto" | "zh-CN" | "en";
 /** 全屏隐藏的动画方式："fade" 淡入淡出 / "slide" 滑入滑出 / "both" 两者同时 */
 export type FullscreenHideAnim = "fade" | "slide" | "both";
+/**
+ * 最小态隐藏："off" 常显 / "full" 完全隐藏 / "strip" 条状隐藏。
+ *
+ * 后两者都靠「鼠标贴近屏幕上边缘」唤起（Rust 侧轮询光标，见 island_reveal.rs）——
+ * 隐藏后的窗口收不到前端鼠标事件，所以唤起判定不能放在前端。
+ */
+export type MinimalHidden = "off" | "full" | "strip";
 
 // 主题预设色 — 参考 eIsland + Apple 设计语言
 export const THEME_PRESETS: Record<ThemeType, {
@@ -85,6 +92,8 @@ export interface Settings {
   wheelEnabled: boolean;
   animationSpeed: AnimationSpeed;
   clickThroughMinimal: boolean;
+  /** 最小态隐藏方式（见 MinimalHidden）：默认常显，后两档鼠标贴近屏幕上边缘时临时显示 */
+  minimalHidden: MinimalHidden;
 
   // 高级
   autoStart: boolean;
@@ -314,6 +323,7 @@ export const DEFAULT_SETTINGS: Settings = {
   wheelEnabled: true,
   animationSpeed: "normal",
   clickThroughMinimal: false,
+  minimalHidden: "off",
 
   autoStart: true,
   debugMode: false,

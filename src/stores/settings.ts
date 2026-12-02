@@ -321,6 +321,7 @@ function normalizeSettings(raw: unknown): Settings {
     wheelEnabled: bool(r.wheelEnabled, d.wheelEnabled),
     animationSpeed: oneOf(r.animationSpeed, ["slow", "normal", "fast"] as const, d.animationSpeed),
     clickThroughMinimal: bool(r.clickThroughMinimal, d.clickThroughMinimal),
+    minimalHidden: oneOf(r.minimalHidden, ["off", "full", "strip"] as const, d.minimalHidden),
     // 高级
     autoStart: bool(r.autoStart, d.autoStart),
     debugMode: bool(r.debugMode, d.debugMode),

@@ -9,6 +9,7 @@ mod fullscreen;
 mod hotkeys;
 mod http_bridge;
 mod icons;
+mod island_reveal;
 mod memwatch;
 mod notifications;
 mod single_instance;
@@ -95,6 +96,25 @@ async fn seek_music(position: f64, whitelist: Option<Vec<String>>) -> Result<(),
     })
     .await
     .map_err(|e| format!("spawn_blocking: {}", e))?
+}
+
+/// 最小态隐藏模式：off / full / strip。
+///
+/// 只改 Rust 侧的轮询开关，不做窗口操作 —— 隐藏与唤起的表现都由前端渲染。
+#[tauri::command]
+fn set_minimal_hidden_mode(mode: String) {
+    island_reveal::set_mode(&mode);
+}
+
+/// 最小态隐藏期间让主窗口对鼠标透明（点击穿透），避免 220×56 的透明块挡住桌面。
+#[tauri::command]
+fn set_island_click_through(app: AppHandle, ignore: bool) -> Result<(), String> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    window
+        .set_ignore_cursor_events(ignore)
+        .map_err(|e| format!("set_ignore_cursor_events: {e}"))
 }
 
 /// 查询 sidecar 运行状态 — 保留命令名但返回 disabled。
@@ -532,6 +552,8 @@ pub fn run() {
             get_music,
             control_music,
             seek_music,
+            set_minimal_hidden_mode,
+            set_island_click_through,
             sidecar_status,
             get_notifications,
             check_notifications,
@@ -603,6 +625,10 @@ pub fn run() {
             // 全屏隐藏：常驻检测线程。放在这里而不是 lazy 启动，是因为它必须从
             // 第一秒就在看 —— 用户开游戏时不会先来点一下岛。
             fullscreen::spawn_watcher(app.handle().clone());
+
+            // 最小态隐藏：贴近屏幕顶边唤起。和全屏检测一样常驻，从第一秒就在看 ——
+            // 用户重新开始用电脑时不会先来点一下岛。
+            island_reveal::spawn_watcher(app.handle().clone());
 
             // 全局快捷键：消息循环线程常驻。初始注册由前端启动时 invoke set_hotkeys
             // 推默认值（与 set_fullscreen_hide 同一模式）——键位保存在前端 store 里。

@@ -1,6 +1,11 @@
 import { useSettings } from "../../stores/settings";
 import { useI18n } from "../../languages";
-import { ANIMATION_DURATION, type AnimationSpeed, type FullscreenHideAnim } from "../../types";
+import {
+  ANIMATION_DURATION,
+  type AnimationSpeed,
+  type FullscreenHideAnim,
+  type MinimalHidden,
+} from "../../types";
 import Section from "./Section";
 
 const SPEEDS: { key: AnimationSpeed; labelKey: string }[] = [
@@ -13,6 +18,12 @@ const FULLSCREEN_ANIMS: { key: FullscreenHideAnim; labelKey: string }[] = [
   { key: "fade", labelKey: "settings.advanced.hideAnim.fade" },
   { key: "slide", labelKey: "settings.advanced.hideAnim.slide" },
   { key: "both", labelKey: "settings.advanced.hideAnim.both" },
+];
+
+const MINIMAL_HIDDEN_MODES: { key: MinimalHidden; labelKey: string }[] = [
+  { key: "off", labelKey: "settings.interaction.minimalHiddenOff" },
+  { key: "full", labelKey: "settings.interaction.minimalHiddenFull" },
+  { key: "strip", labelKey: "settings.interaction.minimalHiddenStrip" },
 ];
 
 const segmentStyle = (active: boolean) => ({
@@ -81,6 +92,30 @@ export default function InteractionSettings() {
               </button>
             ))}
           </div>
+        </div>
+      </Section>
+
+      {/* 最小态隐藏：完全隐藏/条状隐藏都由 Rust 侧轮询屏幕顶边唤起（见 island_reveal.rs） */}
+      <Section label={t("settings.interaction.sectionMinimalHidden")}>
+        <div>
+          <div className="text-[11px] opacity-60 mb-1.5">
+            {t("settings.interaction.minimalHiddenMode")}
+          </div>
+          <div className="flex gap-1">
+            {MINIMAL_HIDDEN_MODES.map((m) => (
+              <button
+                key={m.key}
+                onClick={() => updateSettings({ minimalHidden: m.key })}
+                className="flex-1 py-1.5 rounded-md text-[11px]"
+                style={segmentStyle(settings.minimalHidden === m.key)}
+              >
+                {t(m.labelKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="text-[11px] opacity-60 leading-relaxed">
+          {t("settings.interaction.minimalHiddenHint")}
         </div>
       </Section>
 

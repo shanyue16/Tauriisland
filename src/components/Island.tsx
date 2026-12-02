@@ -57,6 +57,13 @@ import { formatClock, formatHm } from "../utils/format";
 
 // 固定尺寸
 const MINIMAL_H = 56;
+/**
+ * 条状隐藏时的窗口高度。
+ *
+ * 可见的条 ≈ 6px（内层上下各内缩 2px、再加 1px 描边），其余是给阴影留的余量 ——
+ * 比"一条线"粗一点，贴近屏幕顶边时才看得出那里有个东西。
+ */
+const STRIP_H = 10;
 const MEDIUM_H = 74;
 
 /**
@@ -249,6 +256,54 @@ export default function Island() {
    * Rust 侧另有一条截止兜底，前端没确认也会把岛藏掉（见 fullscreen.rs）。
    */
   const [fsPhase, setFsPhase] = useState<"idle" | "leaving" | "hidden" | "entering">("idle");
+
+  /**
+   * 最小态隐藏：指针是否贴近屏幕顶边（由 Rust 轮询光标判定，见 island_reveal.rs）。
+   *
+   * 隐藏后的窗口对鼠标透明、前端收不到任何鼠标事件，所以「唤起」只能由 Rust 发事件。
+   * 收起延迟（1s）放在前端：移开指针后给用户一点反悔时间，也和淡出动效对齐。
+   */
+  const [topEdgeRevealed, setTopEdgeRevealed] = useState(false);
+  const revealTimerRef = useRef<number | null>(null);
+
+  // 把隐藏模式同步给 Rust 检测线程。off 时不轮询；启动也跑一次覆盖静态默认值。
+  useEffect(() => {
+    void invoke("set_minimal_hidden_mode", { mode: settings.minimalHidden }).catch(() => {
+      /* 命令不可用（旧构建）时保持 Rust 侧默认 off，等于不启用该功能 */
+    });
+  }, [settings.minimalHidden]);
+
+  // 订阅「指针贴近顶边」的结论：进入立即显示，离开延时 1s 收起。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listen<{ inside: boolean }>("island://top-edge", (e) => {
+      if (disposed) return;
+      if (e.payload?.inside) {
+        if (revealTimerRef.current !== null) {
+          window.clearTimeout(revealTimerRef.current);
+          revealTimerRef.current = null;
+        }
+        setTopEdgeRevealed(true);
+      } else if (revealTimerRef.current === null) {
+        revealTimerRef.current = window.setTimeout(() => {
+          revealTimerRef.current = null;
+          setTopEdgeRevealed(false);
+        }, 1000);
+      }
+    }).then((f) => {
+      if (disposed) f();
+      else unlisten = f;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+      if (revealTimerRef.current !== null) {
+        window.clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // 把开关同步给 Rust 检测线程。启动时也跑一次 —— 用户持久化过 `false` 的话，
   // Rust 的静态默认值（true）必须被覆盖，否则关了的功能下次启动又生效。
@@ -472,6 +527,21 @@ export default function Island() {
 
   // 计算尺寸
 
+  /**
+   * 最小态隐藏：正常态下不显示最小态。
+   *
+   * 提醒 / 全屏动画进行时不藏 —— 那两种情况下岛正在「做事」，藏起来会像丢了一次提醒。
+   * `topEdgeRevealed` 由 Rust 的顶边轮询翻转（见 island_reveal.rs）。
+   */
+  const minimalConcealed =
+    state === "minimal" &&
+    settings.minimalHidden !== "off" &&
+    !topEdgeRevealed &&
+    !alertActive &&
+    fsPhase === "idle";
+  /** 条状隐藏：留一条细条，其余表现与完全隐藏一致 */
+  const stripConcealed = minimalConcealed && settings.minimalHidden === "strip";
+
   const getSize = () => {
     // 提醒借用展开态宽度，高度按实测内容钳制（内容长→高，内容短→矮）。
     // 测量未完成时先用 ALERT_MIN_H 兜底，测完立刻换真实值。
@@ -480,6 +550,9 @@ export default function Island() {
       const h = Math.min(Math.max(measured, ALERT_MIN_H), ALERT_MAX_H);
       return { w: EXPANDED_W + SHADOW_PAD * 2, h: h + SHADOW_PAD * 2 };
     }
+    // 条状隐藏：窗口本身缩成一条，内容不渲染（见 innerStyle 里的内容包裹）
+    if (stripConcealed)
+      return { w: hasMusic ? MINIMAL_W_WITH_MUSIC : settings.minimalWidth, h: STRIP_H };
     if (state === "minimal") return { w: hasMusic ? MINIMAL_W_WITH_MUSIC : settings.minimalWidth, h: MINIMAL_H };
     // 有音乐时悬浮态与失焦态**同宽**（用户要求：两态别横向抖）；无音乐才用用户的 mediumWidth
     if (state === "medium") return { w: hasMusic ? MINIMAL_W_WITH_MUSIC : settings.mediumWidth, h: MEDIUM_H };
@@ -491,6 +564,22 @@ export default function Island() {
   };
 
   const size = getSize();
+
+  // 隐藏期间让主窗口对鼠标透明（点击穿透），显示后立刻恢复可点。
+  // 完全隐藏依赖它才不挡桌面；条状隐藏的 10px 窗口也顺手穿透，避免误点。
+  useEffect(() => {
+    void invoke("set_island_click_through", { ignore: minimalConcealed }).catch(() => {
+      /* 命令不可用（旧构建）时退化为一个透明/矮窗口，不影响主流程 */
+    });
+  }, [minimalConcealed]);
+
+  // 卸载（热更新 / 退出）时恢复可点，别把穿透状态留给下一个窗口实例。
+  useEffect(
+    () => () => {
+      void invoke("set_island_click_through", { ignore: false }).catch(() => {});
+    },
+    [],
+  );
 
   // 计算目标位置
   const getTargetPos = useCallback(
@@ -1197,9 +1286,10 @@ export default function Island() {
     // 刻意**不用** transform 做"缩小"：inner 上挂着 backdrop-filter（毛玻璃），
     // 而给祖先加 transform 会改变 backdrop 的取样根，有把玻璃效果弄坏的风险；
     // 而这段动效本身已经有"整窗上滑"提供位移，再加缩放收益很小、风险不小。
-    opacity: fsFade ? 0 : 1,
-    // 收拢期间别留下"透明但能点"的假命中区
-    cursor: fsCollapsed ? "default" : "pointer",
+    opacity: fsFade || (minimalConcealed && !stripConcealed) ? 0 : 1,
+    // 收拢期间别留下"透明但能点"的假命中区；最小态隐藏同理（真正拦住点击的是窗口级穿透）
+    cursor: fsCollapsed || minimalConcealed ? "default" : "pointer",
+    pointerEvents: minimalConcealed ? "none" : undefined,
     // overflow 保持 0ms：裁剪态必须**立刻**切（延迟会让越界内容露出来）。
     // top/right/bottom/left 与窗口形变同时长同曲线，岛体才会连续长大而不是"跳一下"。
     // opacity 同理：与窗口上滑**同一个时长、同一条曲线**，
@@ -1303,6 +1393,9 @@ export default function Island() {
           按用户要求"看起来像窗口的阴影像其他状态一样"，移除该装饰边框。 */}
 
       <div style={innerStyle}>
+        {/* 条状隐藏：不渲染内容，inner 自己（背景 + 描边 + 圆角）就是那条细提示 */}
+        {!stripConcealed && (
+          <>
         {/* 统一的悬浮提示层：控件的 title 全部换成 data-tip，由它绘制（四态共用）。
             zIndex 50 高于内容层与提醒层，四条边越界都会自动钳回岛体内。 */}
         <IslandTooltip />
@@ -1399,6 +1492,8 @@ export default function Island() {
           >
             <NotificationAlert ref={alertMeasureRef} item={alertItem} />
           </div>
+        )}
+          </>
         )}
       </div>
     </div>
