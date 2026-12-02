@@ -110,7 +110,8 @@ export default function AudioWaveLine({
       preserveAspectRatio="none"
       style={{
         opacity: (playing ? 0.55 : 0.22) * opacityScale,
-        transition: "opacity 400ms ease",
+        // 跟着「动画速度」走（岛内继承 --motion-factor；岛外按 1 计）
+        transition: "opacity calc(400ms * var(--motion-factor, 1)) ease",
       }}
       aria-hidden
     >

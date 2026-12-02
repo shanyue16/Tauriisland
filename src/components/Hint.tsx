@@ -118,7 +118,8 @@ export default function Hint({
               boxShadow: "var(--popover-shadow)",
               backdropFilter: "blur(18px)",
               WebkitBackdropFilter: "blur(18px)",
-              animation: "hint-in 120ms ease-out",
+              // 跟着「动画速度」走（岛内继承 --motion-factor；岛外按 1 计）
+              animation: "hint-in calc(120ms * var(--motion-factor, 1)) ease-out",
             }}
           >
             {label && (

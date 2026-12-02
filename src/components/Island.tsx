@@ -265,6 +265,10 @@ export default function Island() {
    */
   const [topEdgeRevealed, setTopEdgeRevealed] = useState(false);
   const revealTimerRef = useRef<number | null>(null);
+  /** 唤起动画期间是否屏蔽 hover 展开（见 handleMouseMove 的注释） */
+  const revealHoldRef = useRef(false);
+  /** 本轮唤起动画的起点时间，用来判断形变是否已经跑完 */
+  const revealAtRef = useRef(0);
 
   // 把隐藏模式同步给 Rust 检测线程。off 时不轮询；启动也跑一次覆盖静态默认值。
   useEffect(() => {
@@ -284,8 +288,13 @@ export default function Island() {
           window.clearTimeout(revealTimerRef.current);
           revealTimerRef.current = null;
         }
+        // 指针本来就压在岛上方：先按住 hover，等窗口形变跑完再说（否则展开到一半
+        // 会被 hover 顶成 medium，也就是用户看到的"快完成时抽搐一下"）。
+        revealHoldRef.current = true;
+        revealAtRef.current = performance.now();
         setTopEdgeRevealed(true);
       } else if (revealTimerRef.current === null) {
+        revealHoldRef.current = false;
         revealTimerRef.current = window.setTimeout(() => {
           revealTimerRef.current = null;
           setTopEdgeRevealed(false);
@@ -810,6 +819,9 @@ export default function Island() {
 
   // 鼠标进入
   const handleMouseEnter = useCallback(() => {
+    // 贴边唤起时指针本来就在岛上方，此时不能立刻走 hover 展开：
+    // 窗口正从 10px 长回最小态，再插一段宽高重定向就会在收尾处"抽搐"。
+    if (revealHoldRef.current) return;
     clearTimers();
     // 提醒显示期间锁住状态：否则悬停会把 minimal 顶成 medium，提醒收起后
     // 用户会莫名其妙停在悬浮态（并且底下那层已经在动）
@@ -820,6 +832,27 @@ export default function Island() {
       }, settings.hoverDelay);
     }
   }, [state, settings.hoverDelay, clearTimers, setState, alertActive]);
+
+  /**
+   * 唤起动画跑完、指针仍停在岛上时，把 hover 语义交还回去。
+   *
+   * 为什么需要这一步：`mouseenter` 在窗口还只有 10px 高时就触发了，被上面的
+   * revealHold 拦掉；如果永远不恢复，用户唤起后正常悬停也不会展开。所以等形变
+   * 结束后的第一次鼠标移动再补一次"进入"判定。
+   */
+  const handleMouseMove = useCallback(() => {
+    if (!revealHoldRef.current) return;
+    const settleMs = prefersReducedMotion()
+      ? 60
+      : motionMs("expand", settings.animationSpeed) + 80;
+    if (performance.now() - revealAtRef.current < settleMs) return;
+    revealHoldRef.current = false;
+    if (alertActive || state !== "minimal") return;
+    clearTimers();
+    hoverTimerRef.current = window.setTimeout(() => {
+      setState("medium");
+    }, settings.hoverDelay);
+  }, [state, settings.hoverDelay, settings.animationSpeed, clearTimers, setState, alertActive]);
 
   // 鼠标离开
   const handleMouseLeave = useCallback(() => {
@@ -1402,6 +1435,7 @@ export default function Island() {
         ...motionVars,
       }}
       onMouseEnter={handleMouseEnter}
+      onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onWheelCapture={handleWheel as unknown as React.WheelEventHandler<HTMLDivElement>}
     >
@@ -2196,8 +2230,10 @@ function LyricsBlock({
                   opacity: isCurrent ? 1 : dist === 1 ? 0.46 : 0.22,
                   // 当前行自发光同样取封面色，与进度条的那层辉光一致
                   textShadow: isCurrent ? `0 0 14px ${accent}59` : "none",
+                  // 时长跟着「动画速度」走：--motion-factor 由岛根节点的 motionVars 下发，
+                  // 设置页之外（预览等）没有该变量时按 1 计。
                   transition:
-                    "font-size 220ms var(--ease-out), opacity 220ms var(--ease-out), color 260ms var(--ease-out), text-shadow 260ms var(--ease-out)",
+                    "font-size calc(220ms * var(--motion-factor, 1)) var(--ease-out), opacity calc(220ms * var(--motion-factor, 1)) var(--ease-out), color calc(260ms * var(--motion-factor, 1)) var(--ease-out), text-shadow calc(260ms * var(--motion-factor, 1)) var(--ease-out)",
                 }}
               >
                 {words ? (

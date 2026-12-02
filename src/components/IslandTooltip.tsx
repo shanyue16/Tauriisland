@@ -149,7 +149,8 @@ export default function IslandTooltip() {
             lineHeight: 1.35,
             letterSpacing: 0.2,
             whiteSpace: tip.label.length > 16 ? "normal" : "nowrap",
-            animation: "tipIn 120ms ease-out",
+            // 跟着「动画速度」走（岛内继承 --motion-factor）
+            animation: "tipIn calc(120ms * var(--motion-factor, 1)) ease-out",
           }}
         >
           {tip.label}
