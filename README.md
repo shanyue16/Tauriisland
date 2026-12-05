@@ -169,16 +169,18 @@ npm run tauri build
 
 ## 数据与隐私
 
-所有外部请求都是**直接访问公开接口或本机服务**，不经过任何自建服务器，也没有任何遥测或统计上报。应用持有的网络白名单是封闭的，只有以下域名/端口可被访问：
+所有外部请求都是**直接访问公开接口或本机服务**，不经过任何自建服务器，也没有任何遥测或统计上报。应用持有的网络白名单是封闭的，只有下面这些目标可被访问 —— 其中「日历订阅 / CalDAV」是你自己填的地址，其余都是固定的公开服务：
 
 | 用途 | 目标 |
 |---|---|
 | 天气 / 日历 / 农历 | `uapis.cn` |
 | 歌词主源与兜底 | `lrclib.net`、`music.163.com`、`c.y.qq.com` 等、`lyrics.kugou.com` |
+| AMLL TTML 歌词库 | `raw.githubusercontent.com`、`cdn.jsdelivr.net`（只在设置里开启 AMLL 源时才请求） |
 | 封面兜底 | `itunes.apple.com`、`imge.kugou.com` |
+| 日历订阅 / CalDAV | **你填的地址**（`https://…`）；CalDAV 请求由本机 Rust 侧直连，不经 WebView |
 | 本机播放器数据源（可选） | `127.0.0.1` 的 32109 / 32107 / 9863 / 8765 |
 
-发送系统通知走系统 API，不经网络。
+剪贴板与通知不产生任何外部请求。发送系统通知走系统 API，不经网络。
 
 **本地数据都在 `%APPDATA%\com.tauriisland.app\`**（Roaming，不是 Local）：
 
@@ -186,9 +188,12 @@ npm run tauri build
 |---|---|
 | `settings.json` | 全部设置项（几百字节，不含音频本体） |
 | `sounds.json` | 自定义音效的音频数据（只在添加过自定义音效后存在） |
-| `schedule.json` | 全部日程与重复规则；`.ics` 导入的内容也只进这里 |
+| `schedule.json` | 全部日程与重复规则；`.ics` / CalDAV 导入的内容也只进这里 |
+| `ics-subs.json` | 日历订阅（`.ics` 链接与 CalDAV）；CalDAV 密码是 DPAPI 密文，换 Windows 账户就解不开，需要重新输入 |
+| `clipboard.db` | 剪贴板历史（SQLite，WAL 模式）；图片存同目录 `clipboard/attachments/`，文件名按内容寻址 |
+| `bridge-token.txt` | HTTP 回环桥的 Token（启用过才会生成） |
 
-删掉这三个文件即恢复到出默认状态（下次启动自动重建）。
+剪贴板库里有历史记录时才会出现 `-wal` / `-shm` 旁文件，属正常现象。清理办法：剪贴板历史在 设置 → 剪贴板 里「清空历史」，日程与订阅在对应页面里删。
 
 ## 可选：本机播放器数据源
 
@@ -228,6 +233,9 @@ powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
 - **通知正文可能不完整**：Windows 通知中心里存的就是发送方推送时的那份文本，部分应用（如 QQ）在推送前就已截断，应用与系统通知中心显示的内容逐字一致，无可补全
 - **`.ics` 支持的是子集**：重复规则只解析每天/每周/每月/每年 + 间隔、次数/截止、星期与几号；`FREQ=HOURLY` 等会退化为单次并在导入预览里给出警告；带 `TZID` 的时间按本机时区理解（不联网查时区库，预览里会提示）
 - **提醒的补发窗口有限**：应用没在运行时错过的提醒不会补发（只补最近 30 分钟内到点的），避免开一次机弹一堆历史提醒
+- **粘贴到管理员窗口会失败**：Windows 的 UIPI 不允许普通权限进程向提权窗口模拟输入；此时应用会明确提示「已复制到剪贴板，请手动粘贴」，不会假装成功（整个应用到管理员权限运行可以绕开，代价是自启要改任务计划）
+- **剪贴板热键可能被抢占**：`Ctrl+Space` / `Win+V` 走的是低级键盘钩子，若已被输入法或其他工具占用，钩子收不到，系统行为照常（可在设置里换键）
+- **剪贴板预览窗的圆角是硬裁剪**：透明窗口的圆角用系统 region 裁出来，极端 DPI 下边缘仍可能有细微台阶
 - 首次运行若未播放任何音频，音乐页会显示空态
 
 ## 项目结构
@@ -235,16 +243,19 @@ powershell -ExecutionPolicy Bypass -File scripts\push-notification.ps1 `
 ```
 src/                     前端（React + TypeScript）
   components/            岛本体、四态内容、设置面板与各子面板
-    schedule/            日程编辑弹窗
-  pages/                 音乐 / 日历 / 日程 / 天气 / 通知 / 时间页
+    schedule/            日程导入（`.ics` 链接 / CalDAV）浮层
+    clipboard/           剪贴板预览窗、标签管理、符号面板
+  pages/                 音乐 / 日历 / 日程 / 天气 / 通知 / 时间 / 剪贴板页
   hooks/                 音乐、通知、封面取色、天气、拖动跳转、动效方向等
-  services/              外部接口：歌词多源级联、播放源、天气、通知、播放控制、
-                         .ics 解析、提醒调度、音效播放
-  stores/                设置/日程/自定义音效持久化（逐字段校验，音频与设置分文件）
-  utils/                 动效、滚动、页面路由、LRC 解析、重复规则展开、取色、portal 主题
+  services/              外部接口：歌词多源级联（QQ / 网易云 / 酷狗 / lrclib / AMLL）、
+                         播放源、天气、通知、播放控制、`.ics` 与 CalDAV、剪贴板、音效播放
+  stores/                设置/日程/订阅/自定义音效/剪贴板提示持久化（逐字段校验，音频与设置分文件）
+  utils/                 动效、滚动、页面路由、逐字歌词解析（QRC/YRC/KRC/LRC）、取色、portal 主题
 src-tauri/               后端（Rust）
   src/smtc.rs            系统媒体接口采集与控制
   src/notifications.rs   通知数据库解析
+  src/clipboard.rs       剪贴板采集、SQLite 历史、写回与粘贴、热键钩子
+  src/caldav.rs          CalDAV 请求（PROPFIND/REPORT）与 DPAPI 加解密
   src/fullscreen.rs      全屏检测与自动隐藏
   src/hotkeys.rs         全局快捷键（RegisterHotKey）
   capabilities/          网络与权限白名单
@@ -269,6 +280,14 @@ docs/                    设计稿、功能说明与展示图
 - [图标与品牌](docs/icons-and-branding.md) —— logo 源文件、各尺寸导出、换图流程
 - [展示图](docs/screenshots.md) —— 四态 × 深浅色完整截图
 - [文档索引](docs/README.md) —— 全部文档一览
+
+## 致谢
+
+这个项目有几块能力是站在别人的肩膀上做出来的，特此致谢：
+
+- **[amll-dev/amll-ttml-db](https://github.com/amll-dev/amll-ttml-db)** —— 提供高质量的 TTML 歌词文件，本应用的「AMLL TTML 歌词源」就建立在这个库之上。感谢这个歌词库的作者与所有贡献者。
+- **[chthollyphile/folia-major](https://github.com/chthollyphile/folia-major)** —— 提供离线逐字歌词方案，本应用的本地歌词接口与逐字合成思路参考了它，也是从这里了解到 AMLL TTML 歌词库。
+- **[jimuzhe/tiez-clipboard](https://github.com/jimuzhe/tiez-clipboard)** —— 剪贴板功能的实现参考（采集类型、数据库结构、标签与预览交互），本应用的剪贴板页在此基础上按自己的形态重做。
 
 ## 许可
 
