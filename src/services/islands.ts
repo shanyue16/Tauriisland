@@ -12,7 +12,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type IslandsSyncTopic = "schedule" | "notifications-cleared";
+export type IslandsSyncTopic =
+  | "schedule"
+  | "notifications-cleared"
+  | "lyric-source"
+  | "lyric-source-request";
 
 export interface IslandsSyncEvent {
   topic: IslandsSyncTopic;

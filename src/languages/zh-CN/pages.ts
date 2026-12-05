@@ -9,4 +9,5 @@ export const pages: Dict = {
   "pages.expanded.calendar": "日历",
   "pages.expanded.schedule": "日程",
   "pages.expanded.notification": "通知",
+  "pages.expanded.clipboard": "剪贴板",
 };

@@ -13,4 +13,8 @@ export const shortcuts: Dict = {
   "settings.shortcuts.errorTitle": "快捷键注册失败",
   "settings.shortcuts.search": "搜索名称或快捷键",
   "settings.shortcuts.searchEmpty": "没有匹配的快捷键",
+  "settings.shortcuts.clipboard": "打开剪贴板",
+  "settings.shortcuts.clipboardHint":
+    "Ctrl + 空格：按一次打开岛上的剪贴板页，再按一次回到原来的界面。它和 Win+V 是两条独立通路，Win+V 关着时可以用它。",
+  "settings.shortcuts.clipboardKey": "剪贴板",
 };

@@ -94,13 +94,30 @@ function isLegacyDefaultWhitelist(list: string[]): boolean {
 /** 本次归一化是否把旧默认白名单升级成了新默认 —— hydrateSettings 据此补一次落盘。 */
 let whitelistUpgraded = false;
 
+/**
+ * 历史白名单条目的改名表。
+ *
+ * QQ 音乐新版（v20 起）在 SMTC 上报的应用标识从 `QQMusic.exe` 变成了
+ * `Tencent.QQMusic`，旧条目在新版上再也匹配不到。默认值里改了还不够 ——
+ * 盘上已经存着用户的白名单，所以这里做一次就地改名（大小写不敏感、整条精确匹配），
+ * 只改这一条，其余条目与顺序原样保留。
+ */
+const WHITELIST_RENAMES: Record<string, string> = {
+  "qqmusic.exe": "Tencent.QQMusic",
+};
+
 /** 白名单字段规范化：只保留非空字符串（数组存在即为用户意图，空数组＝不过滤，需保留） */
 function normalizeWhitelist(value: unknown): string[] {
   if (!Array.isArray(value)) return [...DEFAULT_SETTINGS.musicWhitelist];
   const list = value
     .filter((v): v is string => typeof v === "string")
     .map((v) => v.trim())
-    .filter((v) => v.length > 0);
+    .filter((v) => v.length > 0)
+    .map((v) => {
+      const renamed = WHITELIST_RENAMES[v.toLowerCase()];
+      if (renamed) whitelistUpgraded = true;
+      return renamed ?? v;
+    });
   return isLegacyDefaultWhitelist(list)
     ? (() => {
         whitelistUpgraded = true;
@@ -366,6 +383,34 @@ function normalizeSettings(raw: unknown): Settings {
     localLyricTimeoutMs: num(r.localLyricTimeoutMs, d.localLyricTimeoutMs, 300, 5000),
     wordByWordEnabled: bool(r.wordByWordEnabled, d.wordByWordEnabled),
     localLyricTrust: bool(r.localLyricTrust, d.localLyricTrust),
+    amllTtmlEnabled: bool(r.amllTtmlEnabled, d.amllTtmlEnabled),
+    // 歌词源策略（枚举值非法一律回默认，不猜）
+    lyricProviderPriority: oneOf(
+      r.lyricProviderPriority,
+      ["auto", "netease", "qqmusic", "kugou"] as const,
+      d.lyricProviderPriority,
+    ),
+    autoBestLyric: bool(r.autoBestLyric, d.autoBestLyric),
+    keepPlatformWordLyrics: bool(r.keepPlatformWordLyrics, d.keepPlatformWordLyrics),
+    localLyricPriority: oneOf(
+      r.localLyricPriority,
+      ["local", "online"] as const,
+      d.localLyricPriority,
+    ),
+    // 偏移取整到毫秒：±3000 够覆盖任何播放器/蓝牙链路的手动校准
+    lyricOffsetMs: Math.round(num(r.lyricOffsetMs, d.lyricOffsetMs, -3000, 3000)),
+    // 按平台的偏移：缺失 / 脏数据回落默认值，逐个 clamp
+    lyricPlatformOffsets: (() => {
+      const raw = (r.lyricPlatformOffsets ?? {}) as Partial<
+        Record<"kugou" | "netease" | "qqmusic", unknown>
+      >;
+      const fallback = d.lyricPlatformOffsets;
+      return {
+        kugou: Math.round(num(raw.kugou, fallback.kugou, -3000, 3000)),
+        netease: Math.round(num(raw.netease, fallback.netease, -3000, 3000)),
+        qqmusic: Math.round(num(raw.qqmusic, fallback.qqmusic, -3000, 3000)),
+      };
+    })(),
     stageApiEnabled: bool(r.stageApiEnabled, d.stageApiEnabled),
     // token 是凭据：只做「是不是字符串」的兜底，**不要** trim 掉用户粘贴时可能带的空白之外的东西
     stageApiToken: typeof r.stageApiToken === "string" ? r.stageApiToken.trim() : d.stageApiToken,
@@ -375,6 +420,38 @@ function normalizeSettings(raw: unknown): Settings {
     nowPlayingEnabled: bool(r.nowPlayingEnabled, d.nowPlayingEnabled),
     nowPlayingBase: normalizeEndpoint(r.nowPlayingBase, d.nowPlayingBase),
     nowPlayingTimeoutMs: num(r.nowPlayingTimeoutMs, d.nowPlayingTimeoutMs, 300, 5000),
+    // 剪贴板（数组缺失→空数组＝不额外排除）
+    clipboardEnabled: bool(r.clipboardEnabled, d.clipboardEnabled),
+    clipboardCaptureFiles: bool(r.clipboardCaptureFiles, d.clipboardCaptureFiles),
+    clipboardCaptureRichText: bool(r.clipboardCaptureRichText, d.clipboardCaptureRichText),
+    clipboardDedupe: bool(r.clipboardDedupe, d.clipboardDedupe),
+    clipboardMergeDuplicates: bool(r.clipboardMergeDuplicates, d.clipboardMergeDuplicates),
+    clipboardPersistent: bool(r.clipboardPersistent, d.clipboardPersistent),
+    clipboardMaxEntries: num(r.clipboardMaxEntries, d.clipboardMaxEntries, 0, 99999),
+    clipboardDeleteAfterPaste: bool(r.clipboardDeleteAfterPaste, d.clipboardDeleteAfterPaste),
+    clipboardPinAfterPaste: bool(r.clipboardPinAfterPaste, d.clipboardPinAfterPaste),
+    clipboardToastMode: oneOf(
+      r.clipboardToastMode,
+      ["notice", "popup"] as const,
+      d.clipboardToastMode
+    ),
+    clipboardNotifyCopy: bool(r.clipboardNotifyCopy, d.clipboardNotifyCopy),
+    clipboardSoundEnabled: bool(r.clipboardSoundEnabled, d.clipboardSoundEnabled),
+    clipboardSound:
+      typeof r.clipboardSound === "string" && r.clipboardSound
+        ? r.clipboardSound
+        : d.clipboardSound,
+    clipboardIgnorePasswordManagers: bool(
+      r.clipboardIgnorePasswordManagers,
+      d.clipboardIgnorePasswordManagers,
+    ),
+    clipboardExcludeApps: normalizeBlacklist(r.clipboardExcludeApps),
+    clipboardWinVShortcut: bool(r.clipboardWinVShortcut, d.clipboardWinVShortcut),
+    clipboardCtrlSpaceShortcut: bool(r.clipboardCtrlSpaceShortcut, d.clipboardCtrlSpaceShortcut),
+    clipboardHookAccelerator:
+      typeof r.clipboardHookAccelerator === "string" && r.clipboardHookAccelerator.trim()
+        ? r.clipboardHookAccelerator.trim()
+        : d.clipboardHookAccelerator,
     // 通知（数组缺失→空数组＝不过滤；默认开启读取）
     notificationsEnabled: bool(r.notificationsEnabled, d.notificationsEnabled),
     notificationBlacklist: normalizeBlacklist(r.notificationBlacklist),

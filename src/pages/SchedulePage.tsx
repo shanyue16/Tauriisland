@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hint from "../components/Hint";
 import ScheduleEditor from "../components/schedule/ScheduleEditor";
+import IcsUrlPanel from "../components/schedule/IcsUrlPanel";
 import { useI18n } from "../languages";
 import { useInnerScroll } from "../hooks/useInnerScroll";
 import { useScheduleStore } from "../stores/schedule";
+import { useIcsSubsStore } from "../stores/icsSubs";
 import { parseIcs } from "../services/ics";
+import { applyIcsPull, pullCalDavSubscription, pullIcsSubscription, type IcsPullOk } from "../services/icsSync";
+import type { IcsImportIntent } from "../components/schedule/IcsUrlPanel";
 import { addDays, endOfDay, startOfDay, toLocalDateKey } from "../utils/recurrence";
 import { formatHm } from "../utils/format";
 import type { CalendarEvent, Occurrence } from "../types/schedule";
@@ -61,6 +65,19 @@ export default function SchedulePage({ visible = true }: { visible?: boolean }) 
   /** 导入结果的一行反馈（3s 后自动消失） */
   const [importNote, setImportNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  /** 「从链接导入」面板 */
+  const [urlPanelOpen, setUrlPanelOpen] = useState(false);
+  /** 链接/CalDAV 拉回来的待确认批次（确认时才落盘并记订阅） */
+  const [pendingUrlPull, setPendingUrlPull] = useState<{
+    pull: IcsPullOk;
+    intent: IcsImportIntent;
+  } | null>(null);
+  const subs = useIcsSubsStore((s) => s.subs);
+  const subsLoaded = useIcsSubsStore((s) => s.loaded);
+  const loadSubs = useIcsSubsStore((s) => s.load);
+  /** 自动重拉去重：同一轮里不要把同一份订阅拉两次 */
+  const autoSyncingRef = useRef(false);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const dayRefs = useRef(new Map<string, HTMLDivElement>());
@@ -173,10 +190,100 @@ export default function SchedulePage({ visible = true }: { visible?: boolean }) 
 
   const confirmImport = () => {
     if (!pendingImport) return;
+    // 链接 / CalDAV 导入：落盘 + 记订阅（同一来源已在列表里就更新它，不重复加）
+    if (pendingUrlPull) {
+      const { pull, intent } = pendingUrlPull;
+      const result = applyIcsPull(pull);
+      const store = useIcsSubsStore.getState();
+      const existing = store.subs.find((sub) => sub.url === pull.url);
+      if (existing) {
+        store.update(existing.id, {
+          autoSync: intent.autoSync,
+          name: pull.name || existing.name,
+          kind: intent.kind,
+          auth: intent.auth,
+        });
+        store.markSynced(existing.id, pull.uids, pull.name);
+      } else {
+        const id = store.add({
+          url: pull.url,
+          name: pull.name,
+          autoSync: intent.autoSync,
+          kind: intent.kind,
+          auth: intent.auth,
+        });
+        store.markSynced(id, pull.uids, pull.name);
+      }
+      setPendingUrlPull(null);
+      setPendingImport(null);
+      setImportNote(
+        t("schedule.import.done", { added: result.added, updated: result.updated })
+      );
+      return;
+    }
     const result = useScheduleStore.getState().upsertImported(pendingImport.events);
     setPendingImport(null);
     setImportNote(t("schedule.import.done", { added: result.added, updated: result.updated }));
   };
+
+  const cancelImport = () => {
+    setPendingImport(null);
+    setPendingUrlPull(null);
+  };
+
+  // 订阅表：进展开态时读一次（幂等）
+  useEffect(() => {
+    if (!subsLoaded) void loadSubs();
+  }, [subsLoaded, loadSubs]);
+
+  /**
+   * 自动重拉：打开日程页时，把「开了自动同步」且上次同步超过 30 分钟的订阅拉一遍。
+   *
+   * 失败不打断任何事：本地事件原样保留（apply 只在拉取成功后调用），
+   * 只在底部提示一行失败条数，所以断网时页面行为与没有这个特性时一致。
+   */
+  useEffect(() => {
+    if (!visible || !subsLoaded || autoSyncingRef.current) return;
+    const now = Date.now();
+    const stale = subs.filter((sub) => {
+      if (!sub.autoSync) return false;
+      if (!sub.lastSyncAt) return true;
+      const at = new Date(sub.lastSyncAt).getTime();
+      return Number.isNaN(at) || now - at > 30 * 60_000;
+    });
+    if (stale.length === 0) return;
+
+    autoSyncingRef.current = true;
+    void (async () => {
+      let failed = 0;
+      let touched = 0;
+      for (const sub of stale) {
+        const pull =
+          sub.kind === "caldav" && sub.auth
+            ? await pullCalDavSubscription({
+                url: sub.url,
+                auth: sub.auth,
+                previousUids: sub.uids,
+                name: sub.name,
+              })
+            : await pullIcsSubscription({ url: sub.url, previousUids: sub.uids, name: sub.name });
+        if (!pull.ok) {
+          failed++;
+          continue;
+        }
+        applyIcsPull(pull);
+        useIcsSubsStore.getState().markSynced(sub.id, pull.uids, pull.name);
+        touched++;
+      }
+      if (failed > 0) {
+        setImportNote(t("schedule.url.autoFailed", { count: failed }));
+      } else if (touched > 0) {
+        setImportNote(t("schedule.url.autoSynced", { count: touched }));
+      }
+    })().finally(() => {
+      autoSyncingRef.current = false;
+    });
+  }, [visible, subsLoaded, subs, t]);
 
   useEffect(() => {
     if (!importNote) return;
@@ -240,6 +347,36 @@ export default function SchedulePage({ visible = true }: { visible?: boolean }) 
               <path d="M12 3v12" />
               <path d="M7 10l5 5 5-5" />
               <path d="M4 21h16" />
+            </svg>
+          </button>
+          </Hint>
+          <Hint label={t("schedule.url.entry")}>
+          <button
+            type="button"
+            onClick={() => setUrlPanelOpen(true)}
+            aria-label={t("schedule.url.entry")}
+            className="cursor-pointer flex items-center justify-center"
+            style={{
+              width: 18,
+              height: 18,
+              borderRadius: 5,
+              border: "1px solid var(--island-border)",
+              background: "transparent",
+              color: "var(--island-text-muted)",
+              padding: 0,
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.color = "var(--island-text)";
+              e.currentTarget.style.borderColor = "var(--island-text-muted)";
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.color = "var(--island-text-muted)";
+              e.currentTarget.style.borderColor = "var(--island-border)";
+            }}
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M10 13a5 5 0 0 0 7.07 0l1.41-1.41a5 5 0 0 0-7.07-7.07L10 5.93" />
+              <path d="M14 11a5 5 0 0 0-7.07 0L5.52 12.4a5 5 0 0 0 7.07 7.07L14 18.07" />
             </svg>
           </button>
           </Hint>
@@ -379,42 +516,130 @@ export default function SchedulePage({ visible = true }: { visible?: boolean }) 
       {pendingImport && (
         <div
           className="absolute inset-0 flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.42)", zIndex: 25, padding: 14 }}
+          style={{ background: "rgba(0,0,0,0.46)", backdropFilter: "blur(2px)", zIndex: 25, padding: 12 }}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) cancelImport();
+          }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
             className="overlay-pop flex flex-col"
             style={{
-              width: 300,
+              width: 322,
               maxWidth: "100%",
-              gap: 8,
-              padding: 14,
-              borderRadius: 10,
-              background: "var(--island-bg, rgba(22,22,24,0.98))",
+              // 岛展开态最高 320：超出时整块可滚，按钮不会被挤到边缘外
+              maxHeight: "calc(100% - 8px)",
+              overflowY: "auto",
+              gap: 12,
+              padding: 16,
+              borderRadius: 14,
+              background: "var(--popover-bg, var(--island-bg))",
               border: "1px solid var(--island-border)",
-              boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
+              boxShadow: "var(--popover-shadow, 0 18px 48px rgba(0,0,0,0.5))",
             }}
           >
-            <span className="text-[12px]" style={{ fontWeight: 600 }}>
-              {t("schedule.import.title")}
-            </span>
-            <span className="text-[10.5px]" style={{ color: "var(--island-text-muted)", lineHeight: 1.5 }}>
-              {t("schedule.import.summary", {
-                added: pendingImport.added,
-                updated: pendingImport.updated,
-                total: pendingImport.total,
-              })}
-            </span>
+            {/* 标题行 */}
+            <div className="flex items-start justify-between" style={{ gap: 10 }}>
+              <div className="flex flex-col min-w-0" style={{ gap: 3 }}>
+                <span className="text-[12.5px]" style={{ fontWeight: 600 }}>
+                  {t("schedule.import.title")}
+                </span>
+                <span
+                  className="text-[10px] truncate"
+                  style={{ color: "var(--island-text-muted)", opacity: 0.8 }}
+                >
+                  {pendingUrlPull
+                    ? `${t(
+                        pendingUrlPull.intent.kind === "caldav"
+                          ? "schedule.import.fromCalDav"
+                          : "schedule.import.fromLink"
+                      )} · ${pendingUrlPull.pull.name}`
+                    : t("schedule.import.fromFile")}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={cancelImport}
+                aria-label={t("schedule.cancel")}
+                className="cursor-pointer flex items-center justify-center shrink-0"
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: 6,
+                  border: "none",
+                  background: "transparent",
+                  color: "var(--island-text-muted)",
+                  padding: 0,
+                }}
+              >
+                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
+                  <path d="M6 6l12 12" />
+                  <path d="M18 6L6 18" />
+                </svg>
+              </button>
+            </div>
+
+            {/* 三个数字：新增 / 更新 / 总条数 */}
+            <div className="flex" style={{ gap: 8 }}>
+              {[
+                { label: t("schedule.import.statNew"), value: pendingImport.added, tint: "#0A84FF" },
+                { label: t("schedule.import.statUpdated"), value: pendingImport.updated, tint: "var(--island-text)" },
+                { label: t("schedule.import.statTotal"), value: pendingImport.total, tint: "var(--island-text-muted)" },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="flex-1 flex flex-col items-center"
+                  style={{
+                    gap: 1,
+                    padding: "9px 6px",
+                    borderRadius: 9,
+                    border: "1px solid var(--island-border)",
+                    background: "var(--surface-1)",
+                  }}
+                >
+                  <span
+                    className="text-[16px] tabular-nums"
+                    style={{ color: stat.tint, lineHeight: 1.1, fontWeight: 600 }}
+                  >
+                    {stat.value}
+                  </span>
+                  <span className="text-[9px]" style={{ color: "var(--island-text-muted)", opacity: 0.8 }}>
+                    {stat.label}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {pendingUrlPull && (
+              <span
+                className="text-[9.5px] truncate"
+                style={{ color: "var(--island-text-muted)", opacity: 0.55 }}
+              >
+                {pendingUrlPull.pull.url}
+              </span>
+            )}
+
             {pendingImport.warnings.length > 0 && (
-              <span className="text-[9.5px]" style={{ color: "#E0A33E", lineHeight: 1.45 }}>
+              <span className="text-[10px]" style={{ color: "#E0A33E", lineHeight: 1.45 }}>
                 {t("schedule.import.warnings", { count: pendingImport.warnings.length })}
               </span>
             )}
+
             <div className="flex items-center justify-end" style={{ gap: 8, marginTop: 2 }}>
               <button
                 type="button"
-                onClick={() => setPendingImport(null)}
+                onClick={cancelImport}
                 className="cursor-pointer"
-                style={{ height: 24, padding: "0 10px", borderRadius: 6, border: "1px solid var(--island-border)", background: "transparent", color: "var(--island-text)", fontSize: 10.5 }}
+                style={{
+                  height: 28,
+                  padding: "0 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--island-border)",
+                  background: "transparent",
+                  color: "var(--island-text)",
+                  fontSize: 10.5,
+                }}
               >
                 {t("schedule.cancel")}
               </button>
@@ -422,13 +647,39 @@ export default function SchedulePage({ visible = true }: { visible?: boolean }) 
                 type="button"
                 onClick={confirmImport}
                 className="cursor-pointer"
-                style={{ height: 24, padding: "0 12px", borderRadius: 6, border: "none", background: "#0A84FF", color: "#ffffff", fontSize: 10.5, fontWeight: 600 }}
+                style={{
+                  height: 28,
+                  padding: "0 14px",
+                  borderRadius: 8,
+                  border: "none",
+                  background: "#0A84FF",
+                  color: "#ffffff",
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                }}
               >
                 {t("schedule.import.confirm")}
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {urlPanelOpen && (
+        <IcsUrlPanel
+          onClose={() => setUrlPanelOpen(false)}
+          onPreview={(pull, intent) => {
+            setPendingUrlPull({ pull, intent });
+            setPendingImport({
+              events: pull.events,
+              added: pull.added,
+              updated: pull.updated,
+              warnings: pull.warnings,
+              total: pull.total,
+            });
+            setUrlPanelOpen(false);
+          }}
+        />
       )}
 
       {editor && (
@@ -497,7 +748,7 @@ function Row({
           animationDelay: `calc(${Math.min(index, 5) * 18}ms * var(--motion-factor, 1))`,
           transition: "background-color 140ms ease",
         }}
-        onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,255,255,0.04)")}
+        onMouseEnter={(e) => (e.currentTarget.style.background = "var(--surface-2)")}
         onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
       >
         <span

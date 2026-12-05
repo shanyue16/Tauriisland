@@ -27,6 +27,8 @@ export const EXPANDED_PAGES: PageDef[] = [
   // 日程排在日历之后：从月历跳过来是"同一件事的另一个视角"，中间夹一页会很跳
   { key: "schedule", labelKey: "pages.expanded.schedule" },
   { key: "notification", labelKey: "pages.expanded.notification" },
+  // 剪贴板排在最后：它是「取一段刚才复制的东西」的收尾动作，和前面四页没有时间先后关系
+  { key: "clipboard", labelKey: "pages.expanded.clipboard" },
 ];
 
 /** 音乐页在两个态里的索引不同（悬浮态在最后、展开态在最前），用 key 查而不是写死数字 */

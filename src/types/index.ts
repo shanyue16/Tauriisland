@@ -54,7 +54,7 @@ export interface CustomSoundMeta {
   /** 显示名（默认取上传时的文件名，可留空则显示「自定义音 N」） */
   name: string;
   /** 归属：通知音与闹钟音各自列出自己的条目 */
-  kind: "notification" | "alarm";
+  kind: "notification" | "alarm" | "clipboard";
   /** 原始字节数（只在 UI 上显示体积） */
   size: number;
 }
@@ -192,6 +192,65 @@ export interface Settings {
    */
   localLyricTrust: boolean;
   /**
+   * AMLL TTML DB（社区 TTML 歌词库，amll-dev/amll-ttml-db）。
+   *
+   * 它是**网络源**（数据在 GitHub / jsDelivr 上），给的是原生逐字 + 译文，
+   * 质量高于几个搜索源，但国内直连常不通 —— 所以默认关闭。
+   * 打开后：首次拉一次索引（约 1.7 MB，缓存 30 分钟），命中才去取那一份 TTML；
+   * 拉不到时静默熔断 10 分钟，不影响其它源。
+   */
+  amllTtmlEnabled: boolean;
+  /**
+   * 歌词匹配优先级。
+   *
+   * "auto"（默认）= 跟随当前播放器的来源（SMTC app 名）选主源，与 eIsland 一致；
+   * 其余 = 强制把这个平台当主源（其余源仍按顺序回退）。
+   */
+  lyricProviderPriority: "auto" | "netease" | "qqmusic" | "kugou";
+  /**
+   * 自动在多个源之间挑「最佳」歌词（完整级联）。
+   *
+   * 打开（默认）= 本地源 → AMLL → 主源 → 其余源 → LRCLIB，命中即返回；
+   * 关掉 = 只向 `lyricProviderPriority` 选定的那个源请求，不再跨源兜底 ——
+   * 「我就固定用这个平台，别拿别家的歌词糊弄我」时关掉它。
+   */
+  autoBestLyric: boolean;
+  /**
+   * 保留平台自带的逐字歌词。
+   *
+   * 打开（默认）：某个源已经给出逐字时间轴（QQ QRC / 网易云 YRC / 酷狗 KRC / AMLL）
+   * 就原样采用，不再用 QQ QRC 去覆盖它。
+   * 关掉：即使已经有逐字，也允许用 QQ QRC 覆盖 —— QRC 的字级粒度有时比别的源更准，
+   * 代价是换成 QQ 那一版的歌词文本（可能与平台显示的分行不同）。
+   */
+  keepPlatformWordLyrics: boolean;
+  /**
+   * 本地歌词接口的优先级。
+   *
+   * "local"（默认）= 先问本机接口（就在回环上，命中就一次网络请求都不用发）；
+   * "online" = 先走网络级联，全都没命中再回头问本地接口。
+   */
+  localLyricPriority: "local" | "online";
+  /**
+   * 全局歌词时间偏移（ms）。正值＝歌词整体**延后**，负值＝提前。
+   *
+   * 各平台上报的播放位置不在同一基准上（QQ/网易云/酷狗都有人反馈几十~几百毫秒的偏差，
+   * 蓝牙耳机还会再加一截），这里给的是一次性平移，调到对得上为止。
+   */
+  lyricOffsetMs: number;
+  /**
+   * 按平台追加的歌词偏移（ms，符号同全局：正值延后、负值提前）。
+   *
+   * 播放器上报 position 的基准各不相同，量级差到几百毫秒，用一个全局值只能
+   * 迁就其中一家。这里按「歌词最终来自哪个平台」各配一份，最终偏移 = 全局 + 平台。
+   * 默认值来自用户实测（酷狗 -850、网易云 -450、QQ 音乐 -220）。
+   */
+  lyricPlatformOffsets: {
+    kugou: number;
+    netease: number;
+    qqmusic: number;
+  };
+  /**
    * Stage API（Folia 32107）：**唯一能给出播放进度的本地源**。
    *
    * 实测它能给曲名 / 歌手 / 专辑 / 时长 / 当前位置 / 播放状态 / 封面，以及
@@ -219,6 +278,70 @@ export interface Settings {
   nowPlayingBase: string;
   /** 单次请求的真超时（ms）—— 本机回环服务要么秒回、要么没在跑。 */
   nowPlayingTimeoutMs: number;
+
+  // 剪贴板
+  /**
+   * 剪贴板历史总开关。默认**关闭**。
+   *
+   * 这是一项隐私敏感能力：打开后岛上会记录你复制的所有文字/图片/文件路径
+   * （密码管理器等敏感来源除外）。关掉后监听线程直接跳过，不采集。
+   */
+  clipboardEnabled: boolean;
+  /** 采集文件与目录路径（`CF_HDROP`）。 */
+  clipboardCaptureFiles: boolean;
+  /** 采集富文本（`CF_HTML`，同时保留纯文本兜底）。 */
+  clipboardCaptureRichText: boolean;
+  /**
+   * 去重：连续复制同一内容时移动而不是新增一条。
+   *
+   * 与 TieZ 同义（它的 `app.deduplicate`），默认开。
+   * 现在被「重复内容合并」取代，保留字段只为兼容旧配置。
+   */
+  clipboardDedupe: boolean;
+  /** 重复内容合并：同一内容再次复制时把旧记录挪到最前，而不是新增一条。 */
+  clipboardMergeDuplicates: boolean;
+  /** 持久化存储：关掉后退出应用即清空历史。 */
+  clipboardPersistent: boolean;
+  /** 存储上限（条数）。0 = 不限；超过后删最旧的未置顶条目。 */
+  clipboardMaxEntries: number;
+  /** 粘贴后自动删除该条（置顶的不删）。 */
+  clipboardDeleteAfterPaste: boolean;
+  /** 粘贴后置顶到第一条。 */
+  clipboardPinAfterPaste: boolean;
+  /**
+   * 提示样式：`notice` = 岛内新通知提醒（短暂展开岛显示内容）；
+   * `popup` = 鼠标旁 2.5 秒悬浮小窗（不碰岛）。
+   */
+  clipboardToastMode: "notice" | "popup";
+  /** 系统里复制（被采集进历史）时也弹提示。默认关 —— 每次外部复制都弹会打扰。 */
+  clipboardNotifyCopy: boolean;
+  /** 剪贴板提示音：复制/粘贴时是否发声 */
+  clipboardSoundEnabled: boolean;
+  /** 剪贴板提示音的音源 id（内置音 / 自定义音 id / `none`） */
+  clipboardSound: string;
+  /**
+   * 自动忽略密码管理器（1Password / Bitwarden / KeePass / LastPass / Dashlane 等）。
+   * 默认开 —— 这类应用几乎总是在复制密码。
+   */
+  clipboardIgnorePasswordManagers: boolean;
+  /** 额外排除的应用（exe 名或窗口标题片段，小写子串匹配，逗号/换行分隔）。 */
+  clipboardExcludeApps: string[];
+  /**
+   * Win+V 双向开关：按一次打开岛上的剪贴板页，再按一次退回原来的状态。
+   *
+   * 默认关 —— 打开后 Windows 自带的剪贴板历史（Win+V）不再弹出，
+   * 因为我们用低级键盘钩子把 Win+V 吞掉了。
+   */
+  clipboardWinVShortcut: boolean;
+  /** Ctrl+Space 打开剪贴板页（Win+V 没被接管时的替代键）。 */
+  clipboardCtrlSpaceShortcut: boolean;
+  /**
+   * 自定义打开快捷键（Tauri accelerator 写法，例如 `Ctrl+Shift+V`）。
+   *
+   * 与 `clipboardCtrlSpaceShortcut` 并存：那个是「用默认的 Ctrl+Space」总开关，
+   * 这个是具体键位，都是同一个键盘钩子处理。
+   */
+  clipboardHookAccelerator: string;
 
   // 通知
   /** 是否读取系统通知（读取的是用户全部系统通知，默认开启） */
@@ -381,7 +504,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // （实测开始菜单 AppID = top.izuna.foliamajor，SMTC 侧形如 top.izuna.foliamajor_xxx!App）。
   // 匹配是 case-insensitive 子串包含，写 "Folia" 一处就够。
   musicWhitelist: [
-    "QQMusic.exe",
+    "Tencent.QQMusic",
     "cloudmusic.exe",
     "汽水音乐",
     "kugou",
@@ -395,6 +518,16 @@ export const DEFAULT_SETTINGS: Settings = {
   localLyricTimeoutMs: 1200,
   wordByWordEnabled: true,
   localLyricTrust: false,
+  // AMLL TTML DB：默认关闭（数据在 GitHub 上，国内常需代理）
+  amllTtmlEnabled: false,
+  // 歌词源策略：默认跟随播放器、完整级联、保留平台自带逐字、本地优先
+  lyricProviderPriority: "auto",
+  autoBestLyric: true,
+  keepPlatformWordLyrics: true,
+  localLyricPriority: "local",
+  lyricOffsetMs: 0,
+  // 用户实测：三家播放器上报 position 的基线差到几百毫秒，各给一份默认值
+  lyricPlatformOffsets: { kugou: -850, netease: -450, qqmusic: -220 },
   stageApiEnabled: false,
   stageApiToken: "",
   stageApiEndpoint: "http://127.0.0.1:32107",
@@ -403,6 +536,30 @@ export const DEFAULT_SETTINGS: Settings = {
   nowPlayingEnabled: true,
   nowPlayingBase: "http://127.0.0.1:9863",
   nowPlayingTimeoutMs: 1200,
+
+  // 剪贴板（隐私敏感，默认关闭；其它采集选项默认开）
+  clipboardEnabled: false,
+  clipboardCaptureFiles: true,
+  clipboardCaptureRichText: true,
+  clipboardDedupe: true,
+  clipboardMergeDuplicates: true,
+  clipboardPersistent: true,
+  // 0 = 不限；TieZ 的上限是 99999，我们同口径
+  clipboardMaxEntries: 0,
+  clipboardDeleteAfterPaste: false,
+  clipboardPinAfterPaste: false,
+  // 提示: 岛内通知提醒更接近系统 toast，默认用它；想贴鼠标就切 popup
+  clipboardToastMode: "notice",
+  // 外部复制也弹 = 打扰型，默认关
+  clipboardNotifyCopy: false,
+  clipboardSoundEnabled: true,
+  clipboardSound: "prompt-short",
+  clipboardIgnorePasswordManagers: true,
+  clipboardExcludeApps: [],
+  // Win+V 抢键会顶掉系统的剪贴板历史，所以默认关，由用户显式打开
+  clipboardWinVShortcut: false,
+  clipboardCtrlSpaceShortcut: true,
+  clipboardHookAccelerator: "Ctrl+Space",
 
   // 通知（用户口径：默认开启读取、默认不过滤）
   notificationsEnabled: true,

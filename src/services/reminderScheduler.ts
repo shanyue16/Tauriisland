@@ -102,7 +102,3 @@ export function startScheduleReminders(handlers: ReminderHandlers): () => void {
   };
 }
 
-/** 仅供测试/调试：清空去重表（不影响定时器） */
-export function resetReminderDedupe(): void {
-  fired.clear();
-}

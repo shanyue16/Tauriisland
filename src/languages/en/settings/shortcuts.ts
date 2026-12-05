@@ -13,4 +13,8 @@ export const shortcuts: Dict = {
   "settings.shortcuts.errorTitle": "Hotkey registration failed",
   "settings.shortcuts.search": "Search by name or shortcut",
   "settings.shortcuts.searchEmpty": "No matching shortcuts",
+  "settings.shortcuts.clipboard": "Open clipboard",
+  "settings.shortcuts.clipboardHint":
+    "Ctrl + Space: press once to open the island's clipboard page, press again to go back. It works even when Win+V is off.",
+  "settings.shortcuts.clipboardKey": "Clipboard",
 };

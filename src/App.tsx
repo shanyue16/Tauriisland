@@ -4,12 +4,18 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Island from "./components/Island";
 import SettingsWindow from "./components/SettingsWindow";
+import ClipPreviewWindow from "./components/clipboard/ClipPreviewWindow";
 import { IslandErrorBoundary } from "./components/IslandErrorBoundary";
 import { useSettings, settingsReady } from "./stores/settings";
 import { useScheduleStore } from "./stores/schedule";
 import { useClearedNotifications } from "./stores/notificationCleared";
 import { onIslandsSync } from "./services/islands";
+import { configureClipboard } from "./services/clipboard";
+import { installGlobalErrorCapture } from "./services/appLog";
 import type { Settings } from "./types";
+
+// 尽早挂全局错误捕获：此时岛上还没有任何 UI，但 React 渲染期的错误也能被记下来。
+installGlobalErrorCapture();
 
 /**
  * 当前窗口的 label。
@@ -127,6 +133,56 @@ function useChatWatchSync() {
           console.error(`set_chat_watch(${kind}) failed:`, e);
         });
       }
+    };
+
+    void settingsReady.then(apply);
+    const unsubscribe = useSettings.subscribe(apply);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+}
+
+/**
+ * 让剪贴板采集跟随设置。
+ *
+ * 同一形态：采集线程是 Rust 侧的常驻后台，`Config` 默认**关闭**，
+ * 只有前端把设置下发过去它才知道该不该记。这里在岛挂载时按磁盘设置推一次，
+ * 之后任何相关设置变化（含设置窗口的实时预览）都会重新推。
+ *
+ * 虽然每个岛都会跑这个 hook，但推的是同一份配置、且按下发的键去重，
+ * 重复 invoke 只会互相覆盖成同一个值，没有副作用。
+ */
+function useClipboardSync() {
+  useEffect(() => {
+    let cancelled = false;
+    let applied = "";
+
+    const apply = () => {
+      if (cancelled) return;
+      const s = useSettings.getState().settings;
+      const key = [
+        s.clipboardEnabled,
+        s.clipboardCaptureFiles,
+        s.clipboardCaptureRichText,
+        s.clipboardDedupe,
+        s.clipboardMergeDuplicates,
+        s.clipboardPersistent,
+        s.clipboardMaxEntries,
+        s.clipboardDeleteAfterPaste,
+        s.clipboardPinAfterPaste,
+        s.clipboardIgnorePasswordManagers,
+        s.clipboardExcludeApps.join("\u0000"),
+        // Win+V 抢键开关也走这条通道：Rust 的钩子回调每次按键都读配置，所以改完立刻生效
+        s.clipboardWinVShortcut,
+        s.clipboardCtrlSpaceShortcut,
+        s.clipboardHookAccelerator,
+      ].join("|");
+      if (key === applied) return;
+      applied = key;
+      void configureClipboard(s);
     };
 
     void settingsReady.then(apply);
@@ -311,6 +367,8 @@ export default function App() {
   useIslandsSyncBridge();
   // 设置窗口与岛是同一份 bundle：按 label 分流，岛的那棵挂 HTTP 桥同步
   if (currentWindowLabel() === "settings") return <SettingsWindow />;
+  // 悬停预览窗：只画一段文本，不挂任何岛/设置逻辑。
+  if (currentWindowLabel() === "clip-preview") return <ClipPreviewWindow />;
   return <IslandRoot />;
 }
 
@@ -320,6 +378,7 @@ function IslandRoot() {
   useSettingsPreviewSync();
   useLogPersistSync();
   useMemWatchSync();
+  useClipboardSync();
   // 兜住渲染期异常：岛是常驻悬浮窗，静默卸载 = 用户眼里「岛凭空消失」且无法自救
   return (
     <IslandErrorBoundary>

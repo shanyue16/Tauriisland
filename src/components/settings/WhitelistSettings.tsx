@@ -20,6 +20,43 @@ import {
 } from "../../services/playbackSources/status";
 import { BTN_STYLE, FIELD_STYLE } from "./styles";
 import Section from "./Section";
+import Dropdown from "./Dropdown";
+import type { Settings } from "../../types";
+
+/** 歌词匹配优先级：auto＝跟随当前播放器，其余＝强制主源 */
+const PROVIDER_OPTIONS: { key: Settings["lyricProviderPriority"]; labelKey: string }[] = [
+  { key: "auto", labelKey: "settings.music.providerAuto" },
+  { key: "qqmusic", labelKey: "settings.music.providerQq" },
+  { key: "netease", labelKey: "settings.music.providerNetease" },
+  { key: "kugou", labelKey: "settings.music.providerKugou" },
+];
+
+/** 本地歌词接口优先级 */
+const LOCAL_PRIORITY_OPTIONS: { key: Settings["localLyricPriority"]; labelKey: string }[] = [
+  { key: "local", labelKey: "settings.music.localPriorityLocal" },
+  { key: "online", labelKey: "settings.music.localPriorityOnline" },
+];
+
+/** 偏移的滑杆范围：再大的偏差就不是「校准」而是歌词源本身错了 */
+const OFFSET_RANGE = 1500;
+
+/** 按平台的歌词偏移（三家播放器上报 position 的基线各不相同） */
+type PlatformOffsetKey = keyof Settings["lyricPlatformOffsets"];
+
+const PLATFORM_OFFSET_ROWS: { key: PlatformOffsetKey; labelKey: string }[] = [
+  { key: "kugou", labelKey: "settings.music.platformKugou" },
+  { key: "netease", labelKey: "settings.music.platformNetease" },
+  { key: "qqmusic", labelKey: "settings.music.platformQq" },
+];
+
+const segmentStyle = (active: boolean) =>
+  ({
+    background: active ? "var(--surface-3)" : "transparent",
+    cursor: "pointer",
+    border: "none",
+    color: active ? "var(--island-text)" : "var(--island-text-muted)",
+    fontWeight: active ? 600 : 400,
+  }) as const;
 
 /**
  * 歌曲设置 - 白名单
@@ -55,6 +92,53 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
 
   const [input, setInput] = useState("");
   const [detecting, setDetecting] = useState(false);
+
+  // 全局时间偏移：输入框用草稿值（允许中途是空串/只有一个负号），失焦或回车才落盘。
+  // 滑杆则即时生效 —— 边听边拖最容易对准。
+  const [offsetDraft, setOffsetDraft] = useState(String(settings.lyricOffsetMs));
+  const commitOffset = (raw: string) => {
+    const trimmed = raw.trim();
+    const n = Number(trimmed);
+    const next =
+      trimmed !== "" && Number.isFinite(n)
+        ? Math.max(-OFFSET_RANGE, Math.min(OFFSET_RANGE, Math.round(n)))
+        : settings.lyricOffsetMs;
+    updateSettings({ lyricOffsetMs: next });
+    setOffsetDraft(String(next));
+  };
+  // 设置被别处改动时（滑杆、保存/放弃草稿的回滚）同步输入框里的字
+  useEffect(() => {
+    setOffsetDraft(String(settings.lyricOffsetMs));
+  }, [settings.lyricOffsetMs]);
+
+  // 按平台的偏移：同样草稿态，失焦才落盘，避免「输入 8 → 850」时被 clamp 打断。
+  const [platformDrafts, setPlatformDrafts] = useState<Record<PlatformOffsetKey, string>>(
+    () => ({
+      kugou: String(settings.lyricPlatformOffsets.kugou),
+      netease: String(settings.lyricPlatformOffsets.netease),
+      qqmusic: String(settings.lyricPlatformOffsets.qqmusic),
+    })
+  );
+  useEffect(() => {
+    setPlatformDrafts({
+      kugou: String(settings.lyricPlatformOffsets.kugou),
+      netease: String(settings.lyricPlatformOffsets.netease),
+      qqmusic: String(settings.lyricPlatformOffsets.qqmusic),
+    });
+  }, [settings.lyricPlatformOffsets]);
+  const commitPlatformOffset = (key: PlatformOffsetKey, raw: string) => {
+    const trimmed = raw.trim();
+    const n = Number(trimmed);
+    const current = settings.lyricPlatformOffsets[key];
+    const next =
+      trimmed !== "" && Number.isFinite(n)
+        ? Math.max(-OFFSET_RANGE, Math.min(OFFSET_RANGE, Math.round(n)))
+        : current;
+    updateSettings({
+      lyricPlatformOffsets: { ...settings.lyricPlatformOffsets, [key]: next },
+    });
+    setPlatformDrafts((prev) => ({ ...prev, [key]: String(next) }));
+  };
 
   const { hint, setHint, exists, addEntry, removeEntry } = useNameList({
     list,
@@ -173,7 +257,167 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
     <div className="space-y-4">
       {section === "main" && (
         <>
-      {/* ① 播放器白名单 */}
+      {/* ① 歌词来源 */}
+      <Section card label={t("settings.music.lyricSource")}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[12px]">{t("settings.music.autoBestLyric")}</div>
+            <div className="text-[11px] opacity-55 leading-relaxed">
+              {t("settings.music.autoBestLyricHint")}
+            </div>
+          </div>
+          <div
+            className={`switch shrink-0${settings.autoBestLyric ? " active" : ""}`}
+            onClick={() => updateSettings({ autoBestLyric: !settings.autoBestLyric })}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[12px]">{t("settings.music.providerPriority")}</div>
+            <div className="text-[11px] opacity-55 leading-relaxed">
+              {t("settings.music.providerPriorityHint")}
+            </div>
+          </div>
+          <div className="shrink-0" style={{ width: 132 }}>
+            <Dropdown
+              value={settings.lyricProviderPriority}
+              options={PROVIDER_OPTIONS}
+              onChange={(v) => updateSettings({ lyricProviderPriority: v })}
+              t={t}
+              ariaLabel={t("settings.music.providerPriority")}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[12px]">{t("settings.music.keepPlatformWords")}</div>
+            <div className="text-[11px] opacity-55 leading-relaxed">
+              {t("settings.music.keepPlatformWordsHint")}
+            </div>
+          </div>
+          <div
+            className={`switch shrink-0${settings.keepPlatformWordLyrics ? " active" : ""}`}
+            onClick={() =>
+              updateSettings({ keepPlatformWordLyrics: !settings.keepPlatformWordLyrics })
+            }
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[12px]">{t("settings.music.localPriority")}</div>
+            <div className="text-[11px] opacity-55 leading-relaxed">
+              {t("settings.music.localPriorityHint")}
+            </div>
+          </div>
+          <div
+            className="flex shrink-0 gap-1 p-1 rounded-lg"
+            style={{ background: "var(--surface-2)", border: "1px solid var(--island-border)" }}
+          >
+            {LOCAL_PRIORITY_OPTIONS.map((o) => (
+              <button
+                key={o.key}
+                type="button"
+                aria-pressed={settings.localLyricPriority === o.key}
+                onClick={() => updateSettings({ localLyricPriority: o.key })}
+                className="text-[11px] px-2.5 py-1 rounded-md"
+                style={segmentStyle(settings.localLyricPriority === o.key)}
+              >
+                {t(o.labelKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </Section>
+
+      {/* ② 时间与偏移 */}
+      <Section card label={t("settings.music.timing")}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[12px]">{t("settings.music.offset")}</div>
+            <div className="text-[11px] opacity-55 leading-relaxed">
+              {t("settings.music.offsetHint")}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <input
+              type="number"
+              inputMode="numeric"
+              value={offsetDraft}
+              onChange={(e) => setOffsetDraft(e.target.value)}
+              onBlur={(e) => commitOffset(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+              className="text-[12px] px-2 py-1.5 rounded-md outline-none tabular-nums"
+              style={{ ...FIELD_STYLE, width: 84, textAlign: "right" }}
+              aria-label={t("settings.music.offset")}
+            />
+            <span className="text-[11px] opacity-50">ms</span>
+          </div>
+        </div>
+
+        <input
+          type="range"
+          min={-OFFSET_RANGE}
+          max={OFFSET_RANGE}
+          step={10}
+          value={Math.max(-OFFSET_RANGE, Math.min(OFFSET_RANGE, settings.lyricOffsetMs))}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            updateSettings({ lyricOffsetMs: v });
+            setOffsetDraft(String(v));
+          }}
+          className="w-full"
+          aria-label={t("settings.music.offset")}
+        />
+        <div className="flex items-center justify-between text-[11px] opacity-45">
+          <span>−{OFFSET_RANGE}</span>
+          <button
+            type="button"
+            onClick={() => {
+              updateSettings({ lyricOffsetMs: 0 });
+              setOffsetDraft("0");
+            }}
+            style={{ ...btnStyle, padding: "3px 8px", fontSize: 10 }}
+          >
+            {t("settings.music.offsetReset")}
+          </button>
+          <span>+{OFFSET_RANGE}</span>
+        </div>
+
+        {/* 按平台的偏移：三家播放器上报 position 的基线不同，一个全局值只能迁就一家 */}
+        <div className="text-[11px] opacity-55 leading-relaxed pt-1">
+          {t("settings.music.platformOffsetsHint")}
+        </div>
+        {PLATFORM_OFFSET_ROWS.map((row) => (
+          <div key={row.key} className="flex items-center justify-between gap-3">
+            <div className="text-[12px] min-w-0">{t(row.labelKey)}</div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <input
+                type="number"
+                inputMode="numeric"
+                value={platformDrafts[row.key] ?? ""}
+                onChange={(e) =>
+                  setPlatformDrafts((prev) => ({ ...prev, [row.key]: e.target.value }))
+                }
+                onBlur={(e) => commitPlatformOffset(row.key, e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                }}
+                className="text-[12px] px-2 py-1.5 rounded-md outline-none tabular-nums"
+                style={{ ...FIELD_STYLE, width: 84, textAlign: "right" }}
+                aria-label={t(row.labelKey)}
+              />
+              <span className="text-[11px] opacity-50">ms</span>
+            </div>
+          </div>
+        ))}
+      </Section>
+
+      {/* ③ 播放器白名单 */}
       <Section card label={t("settings.music.whitelist")}>
         <div className="flex items-center justify-end">
           <span className="text-[11px] opacity-50">{t("common.countItems", { count: list.length })}</span>
@@ -223,7 +467,7 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
         )}
       </Section>
 
-      {/* ② 添加播放器 */}
+      {/* ④ 添加播放器 */}
       <Section card label={t("settings.music.addTitle")}>
         <div className="text-[11px] opacity-55 leading-relaxed">
           {t("settings.music.addHint")}
@@ -260,7 +504,7 @@ function MusicSettings({ section }: { section: "main" | "interfaces" }) {
         )}
       </Section>
 
-      {/* ③ 获取播放进程 */}
+      {/* ⑤ 获取播放进程 */}
       <Section card label={t("settings.music.detectTitle")}>
         <div className="text-[11px] opacity-55 leading-relaxed">
           {t("settings.music.detectHint")}

@@ -8,6 +8,7 @@ export const shell: Dict = {
   "settings.tabs.shortcuts": "Shortcuts",
   "settings.tabs.content": "Content Source",
   "settings.tabs.music": "Music",
+  "settings.tabs.clipboard": "Clipboard",
   "settings.tabs.notification": "Notifications",
   "settings.tabs.advanced": "Advanced",
   "settings.tabs.external": "External links",

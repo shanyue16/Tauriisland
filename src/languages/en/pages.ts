@@ -9,4 +9,5 @@ export const pages: Dict = {
   "pages.expanded.calendar": "Calendar",
   "pages.expanded.schedule": "Schedule",
   "pages.expanded.notification": "Notifications",
+  "pages.expanded.clipboard": "Clipboard",
 };

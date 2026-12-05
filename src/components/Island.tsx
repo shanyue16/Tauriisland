@@ -12,11 +12,16 @@ import MusicPage from "../pages/MusicPage";
 import CalendarPage from "../pages/CalendarPage";
 import SchedulePage, { focusScheduleDate } from "../pages/SchedulePage";
 import NotificationPage from "../pages/NotificationPage";
+import ClipboardPage from "../pages/ClipboardPage";
 import NotificationAlert from "./NotificationAlert";
 import IslandTooltip from "./IslandTooltip";
 import { fetchNotifications } from "../services/notifications";
 import { listMonitors, monitorRect, type MonitorInfo } from "../services/monitors";
 import { listenBridge } from "../services/bridge";
+import { showClipboardToast } from "../services/clipboard";
+import { playClipboardSound } from "../services/audio";
+import { record } from "../services/appLog";
+import { useClipToast } from "../stores/clipToast";
 import { isBlacklisted, type NotificationItem } from "../types/notification";
 import type { Occurrence } from "../types/schedule";
 import { startScheduleReminders } from "../services/reminderScheduler";
@@ -25,7 +30,11 @@ import { playPromptSound, startAlarm, stopAlarm } from "../services/audio";
 import PageIndicator from "./PageIndicator";
 import AudioWaveLine from "./AudioWaveLine";
 import LyricCrossfade from "./LyricCrossfade";
+import LyricWords from "./LyricWords";
+import { lineWords } from "../utils/lyricSweep";
+import { lyricPositionMs, platformOffsetFor } from "../utils/lyricClock";
 import { useCoverAccent } from "../hooks/useCoverAccent";
+import { usePlaybackPosition } from "../hooks/usePlaybackPosition";
 import { MOTION, PAGE_SHIFT, STATE_ORDER, easeOut, motionFactor, motionMs, prefersReducedMotion } from "../utils/motion";
 import { normalizeHotkey } from "../utils/hotkeys";
 import { useMotionDirection } from "../hooks/useMotionDirection";
@@ -35,6 +44,7 @@ import { useScrub, isPointerHeld } from "../hooks/useScrub";
 import { controlPlayback } from "../services/playbackControl";
 import { isStageControlActive } from "../services/playbackSources/stage";
 import { getCurrentLyric } from "../services/lyrics";
+import { useLyricsProvider } from "../services/lyricsRuntime";
 import { getWeatherIcon } from "./Icons";
 import type { WeatherData } from "../types/weather";
 import type { MusicData } from "../types/music";
@@ -198,6 +208,10 @@ export default function Island() {
    * 尺寸由 getSize() 里的 `alert ? 展开尺寸 : 正常尺寸` 决定，所以窗口会跟着变大再缩回。
    */
   const [alertItem, setAlertItem] = useState<NotificationItem | null>(null);
+  /** 岛内直投的剪贴板提示（见 src/stores/clipToast.ts）。 */
+  const clipToast = useClipToast();
+  /** 已经弹过的提示序号（防止同一句提示因重渲染被反复弹出）。 */
+  const clipToastHandledRef = useRef<number>(-1);
   /**
    * 提醒是否正在"退场"。
    *
@@ -210,6 +224,10 @@ export default function Island() {
   const alertLeaveTimerRef = useRef<number | null>(null);
   /** 提醒是否正在"占用"岛（退场中不算：那段时间窗口该收缩、底层内容该淡回来） */
   const alertActive = alertItem !== null && !alertLeaving;
+  /** 剪贴板提示（source = `toast`）固定停 2.5 秒；通知提醒仍按设置。 */
+  const alertDelayMs =
+    alertItem?.source === "toast" ? 2500 : Math.max(2000, settings.notificationAlertMs);
+
   /** 指针是否停在提醒上（停住时不自动收起，等移开再重新计时） */
   const alertHoverRef = useRef(false);
 
@@ -459,6 +477,207 @@ export default function Island() {
       unlisten?.();
     };
   }, [windowLabel]);
+
+  /**
+   * Win+V 双向开关（可选，默认关闭 —— 设置 → 剪切板 里打开）。
+   *
+   * Rust 侧的低级键盘钩子会吞掉 Win+V 并发 `clipboard:toggle`：第一下从当前状态
+   * 跳到剪贴板页，第二下**退回原状态**（原来是什么态、哪一页，就回哪里）。
+   * 这里把「进去之前在哪」记在 `clipboardReturnRef`，而不是改动导航惯例。
+   *
+   * 副岛（island-1…）不响应：全局钩子只有一个，主窗口处理即可，否则每块岛都跳一次。
+   */
+  const clipboardReturnRef = useRef<{
+    state: IslandState;
+    mediumPage: number;
+    expandedPage: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!isPrimaryIsland) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen("clipboard:toggle", () => {
+      const clipIndex = indexOfPage(EXPANDED_PAGES, "clipboard");
+      const inside = stateRef.current === "expanded" && expandedPage === clipIndex;
+      if (inside) {
+        const back = clipboardReturnRef.current;
+        clipboardReturnRef.current = null;
+        if (!back) {
+          setExpandedPage(0);
+          setState("expanded");
+          return;
+        }
+        if (back.state === "expanded") {
+          setExpandedPage(back.expandedPage);
+          setState("expanded");
+        } else {
+          setExpandedPage(back.expandedPage);
+          setCurrentPage(back.mediumPage);
+          setState(back.state);
+        }
+        return;
+      }
+      clipboardReturnRef.current = {
+        state: stateRef.current,
+        mediumPage: currentPage,
+        expandedPage,
+      };
+      setExpandedPage(clipIndex);
+      setState("expanded");
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        /* 事件系统不可用：Win+V 只是不生效，不影响其它功能 */
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+    // expandedPage/currentPage 进依赖：闭包里要读当时的值，而重新订阅很便宜
+  }, [isPrimaryIsland, expandedPage, currentPage, setState, setCurrentPage]);
+
+  /**
+   * 复制/粘贴提示（`clipboard://toast`）：复用岛自己的「新通知提醒」层。
+   *
+   * 用户指出「鼠标旁未出现带内容的提示，其实调用当前已有的通知窗口最简单」——
+   * 之前用 `clip-preview` 自建了一个固定时长提示窗，在别人的应用里粘贴时
+   * 既容易抢不到焦点、也容易被自己收起。这里直接走 `alertItem`：
+   * 与通知提醒同一套展开/收起动画、停留时长、悬停不收起、跟随主题。
+   *
+   * 与通知提醒的唯一差别：**展开态也要显示**（用户正在用岛内剪贴板页时，
+   * 点了复制也得有反馈），所以直接 `setAlertItem`，不经过 `showAlert` 的拦截。
+   */
+  useEffect(() => {
+    if (!isPrimaryIsland) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen<{ title: string; text: string; image?: string | null }>(
+      "clipboard://toast",
+      (event) => {
+        const { title, text, image } = event.payload;
+        const item: NotificationItem = {
+          id: -Date.now(),
+          appId: "tauriisland.clipboard",
+          appName: t("clipboard.page.title"),
+          title,
+          body: text,
+          createdAt: Math.floor(Date.now() / 1000),
+          kind: "toast",
+          source: "toast",
+          icon: image ?? undefined,
+        };
+        if (alertLeaveTimerRef.current !== null) {
+          window.clearTimeout(alertLeaveTimerRef.current);
+          alertLeaveTimerRef.current = null;
+        }
+        setAlertLeaving(false);
+        alertHoverRef.current = false;
+        setAlertHeight(null);
+        setAlertItem(item);
+      }
+    )
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        /* 事件不可用：只是少了提示，不影响复制粘贴本身 */
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [isPrimaryIsland, t]);
+
+  /**
+   * 岛内提示直投通道（`src/stores/clipToast.ts`）。
+   *
+   * 复制/粘贴发生在岛内剪贴板页时，提示由页面直接 push 到这里，
+   * 不再绕 `invoke → Rust emit → listen` 那一圈 IPC —— 那一圈任意一环
+   * 静默失败，用户看到的就是「没有任何提示」。
+   */
+  useEffect(() => {
+    if (!isPrimaryIsland || !clipToast) return;
+    // 只按 seq 去重：`clipToast` / `t` 每次渲染都是新引用，若把它们放进依赖，
+    // effect 会反复重跑、每次都换一个 id 重新 setAlertItem —— 提醒的收起计时器
+    // 被无限重置，表现就是「通知窗一直显示、不会销毁」（用户反馈）。
+    if (clipToastHandledRef.current === clipToast.seq) return;
+    clipToastHandledRef.current = clipToast.seq;
+    const item: NotificationItem = {
+      id: -Date.now(),
+      appId: "tauriisland.clipboard",
+      appName: t("clipboard.page.title"),
+      title: clipToast.title,
+      body: clipToast.text,
+      createdAt: Math.floor(Date.now() / 1000),
+      kind: "toast",
+      source: "toast",
+      icon: clipToast.image ?? undefined,
+    };
+    if (alertLeaveTimerRef.current !== null) {
+      window.clearTimeout(alertLeaveTimerRef.current);
+      alertLeaveTimerRef.current = null;
+    }
+    setAlertLeaving(false);
+    alertHoverRef.current = false;
+    setAlertHeight(null);
+    setAlertItem(item);
+  }, [clipToast, isPrimaryIsland, t]);
+
+  /**
+   * 外部复制（Ctrl+C）被采集时的提示 —— 设置里的可选项，默认关。
+   *
+   * Rust 只在 `notifyCopy` 打开时才发 `clipboard://captured`，所以这里不重复判断。
+   * 展示样式交给 `showClipboardToast`：岛内提醒会绕回 `clipboard://toast`，
+   * 悬浮小窗直接开 `clip-preview`。
+   */
+  useEffect(() => {
+    if (!isPrimaryIsland) return;
+    let unlisten: (() => void) | undefined;
+    let unlistenPaste: (() => void) | undefined;
+    let cancelled = false;
+    void listen<{ kind: string; preview: string }>("clipboard://captured", (event) => {
+      const preview = event.payload?.preview ?? "";
+      if (!preview) return;
+      // 声音和提示一起给：在别的应用里操作时，眼睛常常不在这块屏幕上。
+      playPromptSound();
+      playClipboardSound();
+      void showClipboardToast(t("clipboard.page.copied"), preview);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        /* 事件不可用：只是少了提示 */
+      });
+    // 用户在别的应用里 Ctrl+V：同样是「刚发生了什么」，给一条同款提示。
+    // 设置里没有单独的开关 —— 「外部复制时提示」这一项同时管复制与粘贴。
+    void listen<{ preview: string }>("clipboard://paste", (event) => {
+      const preview = event.payload?.preview ?? "";
+      // 开发者页日志留痕：外部 Ctrl+V 这条路一旦静默失败，从日志能看出断在哪一端。
+      record("info", "clipboard-ui", `外部粘贴提示 len=${preview.length}`);
+      if (!preview) return;
+      playPromptSound();
+      playClipboardSound();
+      void showClipboardToast(t("clipboard.page.pasted"), preview);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistenPaste = fn;
+      })
+      .catch(() => {
+        /* 事件不可用：只是少了提示 */
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+      unlistenPaste?.();
+    };
+  }, [isPrimaryIsland, t]);
 
   /**
    * 全屏隐藏动效的时长（窗口滑动与内容淡出**共用同一个值**）。
@@ -1318,7 +1537,7 @@ export default function Island() {
    */
   useEffect(() => {
     if (!alertActive) return;
-    const delay = Math.max(2000, settings.notificationAlertMs);
+    const delay = alertDelayMs;
     const schedule = () => {
       if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
       alertTimerRef.current = window.setTimeout(() => {
@@ -1338,19 +1557,18 @@ export default function Island() {
         alertTimerRef.current = null;
       }
     };
-  }, [alertActive, settings.notificationAlertMs, dismissAlert]);
+  }, [alertActive, alertDelayMs, dismissAlert]);
 
   /** 鼠标离开提醒层：若正在顺延中，重新计时 */
   const handleAlertMouseLeave = useCallback(() => {
     alertHoverRef.current = false;
     if (!alertActive) return;
     if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
-    const delay = Math.max(2000, settings.notificationAlertMs);
     alertTimerRef.current = window.setTimeout(() => {
       alertTimerRef.current = null;
       dismissAlert();
-    }, delay);
-  }, [alertActive, settings.notificationAlertMs, dismissAlert]);
+    }, alertDelayMs);
+  }, [alertActive, alertDelayMs, dismissAlert]);
 
   const floating = settings.style === "floating";
   const theme = THEME_PRESETS[settings.theme];
@@ -1744,11 +1962,31 @@ function MinimalContent({
   const hasMusic = showsMusic(musicData);
   // 封面光晕色：与展开态/悬浮态同一来源（= 进度条/丝线用的那份封面主色）。
   // hook 必须放在下面的条件 return 之前（Hooks 规则）。
-  const { accent, accent2 } = useCoverAccent(musicData?.cover_url ?? null);
+  const { accent, accent2, accentComplement } = useCoverAccent(musicData?.cover_url ?? null);
+  // 逐字开关（同上：hook 必须在条件 return 之前）
+  const miniWordByWord = useSettings((s) => s.settings.wordByWordEnabled);
+  // 全局歌词时间偏移（设置页「歌曲 → 时间与偏移」）：正数＝歌词延后
+  const lyricOffsetMs = useSettings((s) => s.settings.lyricOffsetMs);
+  // 平台偏移：三家播放器上报 position 的基线差到几百毫秒，各配一份（最终 = 全局 + 平台）
+  const lyricPlatformOffsets = useSettings((s) => s.settings.lyricPlatformOffsets);
+  const lyricsProvider = useLyricsProvider();
+  const lyricTotalOffsetMs =
+    lyricOffsetMs + platformOffsetFor(lyricsProvider, lyricPlatformOffsets);
+
+  // 位置先过单调平滑（QQ 音乐偶发回退会让胶囊的当前句跳回上一句）
+  const lyricPosMs = usePlaybackPosition(
+    lyricPositionMs(musicData?.position, lyricTotalOffsetMs),
+    !!musicData?.playing
+  );
 
   // —— 有音乐时：封面 + 右侧两行（[歌名][歌手] / 当前歌词）+ 时间 ——
   if (hasMusic) {
-    const miniLyric = getCurrentLyric(lyrics, (musicData.position || 0) * 1000);
+    const miniLyric = getCurrentLyric(lyrics, lyricPosMs);
+    // 胶囊同样支持逐字：自带 words 的源原样用，行级源（网易云/QQ/酷狗/lrclib）
+    // 合成一份「假逐字」，扫字动画与展开态同一条渲染路径。
+    const miniWords = miniWordByWord
+      ? lineWords(miniLyric, lyrics, miniLyric ? lyrics.indexOf(miniLyric) : -1)
+      : null;
     return (
       <div className="panel-swap w-full h-full relative flex items-center gap-2.5 px-4" style={{ color }}>
         {/* 背景丝线：与展开态同一套「音频可视化」语言（用户要求失焦态也加）。
@@ -1814,12 +2052,31 @@ function MinimalContent({
               </span>
             )}
           </div>
-          {/* 歌词行：交叉淡入淡出 + 右侧渐隐。固定 12px 行高，换行时上面那行不被顶动。 */}
-          <LyricCrossfade
-            className="text-[9.5px] lyric-fade-x"
-            style={{ color: muted, opacity: 0.95, height: 12, lineHeight: "12px" }}
-            text={miniLyric?.text ?? (musicData.playing ? t("music.playing") : t("music.paused"))}
-          />
+          {/* 歌词行：按字推进（整行＝封面主色、扫过的字＝互补色）。
+              有逐字时间轴的源直接用；只有行级时间的源由 lineWords() 合成一份，
+              两条来路共用同一套扫字渲染。关掉「逐字歌词」时退回整行淡入淡出。
+              固定 12px 行高，换行时上面那行不被顶动。 */}
+          {miniWords ? (
+            <div
+              className="text-[9.5px] lyric-fade-x relative"
+              style={{ height: 12, lineHeight: "12px", opacity: 0.95, whiteSpace: "nowrap" }}
+            >
+              <LyricWords
+                words={miniWords}
+                positionMs={lyricPosMs}
+                lineColor={accent}
+                wordColor={accentComplement}
+                dimUnsung={0.7}
+                playing={musicData.playing}
+              />
+            </div>
+          ) : (
+            <LyricCrossfade
+              className="text-[9.5px] lyric-fade-x"
+              style={{ color: muted, opacity: 0.95, height: 12, lineHeight: "12px" }}
+              text={miniLyric?.text ?? (musicData.playing ? t("music.playing") : t("music.paused"))}
+            />
+          )}
         </div>
 
         {/* 时间 */}
@@ -1950,6 +2207,7 @@ function ExpandedContent({
     { key: "calendar", node: <CalendarPage visible={visible} onOpenSchedule={onOpenScheduleDate} /> },
     { key: "schedule", node: <SchedulePage visible={visible} /> },
     { key: "notification", node: <NotificationPage visible={visible} /> },
+    { key: "clipboard", node: <ClipboardPage visible={visible} onClose={() => onSelectPage(0)} /> },
   ];
   const safePage = Math.min(Math.max(page, 0), pages.length - 1);
 
@@ -2005,7 +2263,23 @@ function MusicDetailView({
 
   // 封面主色：三态共用同一个来源（hook）—— 光晕、丝线、播放键、进度条都是它，
   // 因此"封面周围的光晕颜色 = 进度条颜色"必定一致。
-  const { accent: accentColor, accent2: accentColor2 } = useCoverAccent(data?.cover_url ?? null);
+  const {
+    accent: accentColor,
+    accent2: accentColor2,
+    accentComplement: accentColorComplement,
+  } = useCoverAccent(data?.cover_url ?? null);
+
+  // 「逐字歌词」总开关：关掉时连合成扫字也不做（用户明确表示不要逐字）。
+  // 行级源（网易云/QQ/酷狗/lrclib）没有 words，由 LyricWords 之前先合成一份，
+  // 所以这个开关必须在这里读、往下传，不能只依赖 provider 是否给了 words。
+  const wordByWord = useSettings((s) => s.settings.wordByWordEnabled);
+  // 全局歌词时间偏移（与胶囊态同一份设置、同一个换算）
+  const lyricOffsetMs = useSettings((s) => s.settings.lyricOffsetMs);
+  // 平台偏移：歌词最终来自 QQ/网易云/酷狗时各加一份（最终 = 全局 + 平台）
+  const lyricPlatformOffsets = useSettings((s) => s.settings.lyricPlatformOffsets);
+  const lyricsProvider = useLyricsProvider();
+  const lyricTotalOffsetMs =
+    lyricOffsetMs + platformOffsetFor(lyricsProvider, lyricPlatformOffsets);
 
   // 拖动跳转（seek）：逻辑全在 useScrub 里，与悬浮态共用同一份（见 hooks/useScrub.ts）。
   // ⚠️ hook 必须放在下面 `if (!data?.active) return` **之前**：那个提前 return 会跳过
@@ -2217,9 +2491,11 @@ function MusicDetailView({
           </div>
           <LyricsBlock
           lyrics={lyrics}
-          positionMs={(data.position || 0) * 1000}
+          positionMs={lyricPositionMs(data.position, lyricTotalOffsetMs)}
           playing={data.playing}
           accent={accentColor}
+          wordAccent={accentColorComplement}
+          wordByWord={wordByWord}
         />
 
           {/* 进度条 + 时间：时间紧贴条下（5px），"现在到哪了"一眼可读 */}
@@ -2286,18 +2562,27 @@ function LyricsBlock({
   positionMs,
   playing,
   accent,
+  wordAccent,
+  wordByWord,
 }: {
   lyrics: LyricLine[];
   positionMs: number;
   playing: boolean;
   /** 封面主色：与光晕/丝线/进度条/播放键同源，由 useCoverAccent 从封面提取 */
   accent: string;
+  /** 逐字高亮色：封面主色的互补色（整行已用主色，逐字再用主色就分不出来了） */
+  wordAccent: string;
+  /** 「逐字歌词」开关：关掉时连合成扫字也不做 */
+  wordByWord: boolean;
 }) {
   const { t } = useI18n();
+  // 位置要先过一遍单调平滑：QQ 音乐偶发回退几十毫秒～几秒，
+  // 直接拿来选行就会「刚切到下一句又跳回上一句」。
+  const pos = usePlaybackPosition(positionMs, playing);
   // 找当前歌词行索引
   const currentIdx = lyrics.length > 0
     ? lyrics.reduce<number | null>(
-        (acc, line, idx) => (line.time_ms <= positionMs ? idx : acc),
+        (acc, line, idx) => (line.time_ms <= pos ? idx : acc),
         null
       )
     : null;
@@ -2358,11 +2643,12 @@ function LyricsBlock({
           {rows.map(({ line, idx, key }) => {
             const dist = Math.abs(idx - cur);
             const isCurrent = dist === 0;
-            // 逐字（卡拉OK）只做**当前行**，且只在这一行真的带逐字时间轴时。
-            // words 只由本地源（Folia 原生逐字）给出 —— provider 已经在「不做逐字」时
-            // 把它丢掉了，所以这里不需要再问一次「要不要逐字」。
+            // 逐字（卡拉OK）只做**当前行**。两条来路合并到 lineWords()：
+            // 1. 自带逐字时间轴（Folia / Now Playing / AMLL TTML）→ 原样使用；
+            // 2. 只有行级时间的源（网易云 / QQ / 酷狗 / lrclib）→ 按字权合成一份
+            //    「假逐字」，扫字动画与真逐字完全同一条渲染路径（见 utils/lyricSweep）。
             // 不给所有行都建 span：66ms 一跳的重渲染下，一行就够表达"唱到哪个字"。
-            const words = isCurrent && line.words && line.words.length > 0 ? line.words : null;
+            const words = isCurrent && wordByWord ? lineWords(line, lyrics, idx) : null;
             return (
               <div
                 // key 用行时间戳（不是"窗口内序号"）：窗口滑动时同一行的 key 不变，
@@ -2391,24 +2677,14 @@ function LyricsBlock({
                 }}
               >
                 {words ? (
-                  words.map((w, wi) => (
-                    // 逐字不做过渡：66ms 一跳 + 200ms 过渡会糊成拖影
-                    <span
-                      key={wi}
-                      style={{
-                        // 逐字进度同样走封面色：未唱=主色半透明，正在唱=主色，
-                        // 已唱=正文色（保证唱过的字在彩色行里仍然清楚）
-                        color:
-                          positionMs >= w.end_ms
-                            ? "var(--island-text)"
-                            : positionMs >= w.start_ms
-                              ? accent
-                              : `${accent}80`,
-                      }}
-                    >
-                      {w.text}
-                    </span>
-                  ))
+                  // 逐字进度：整行高亮用封面主色，扫过的字用互补色（见 LyricWords）
+                  <LyricWords
+                    words={words}
+                    positionMs={pos}
+                    lineColor={accent}
+                    wordColor={wordAccent}
+                    playing={playing}
+                  />
                 ) : (
                   <LyricCrossfade text={line.text} />
                 )}

@@ -75,7 +75,3 @@ export async function fetchWeather(
   }
 }
 
-/** 清除缓存 */
-export function clearWeatherCache() {
-  cache = null;
-}

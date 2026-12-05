@@ -5,6 +5,8 @@
 
 pub mod boot_log;
 mod chat;
+mod caldav;
+mod clipboard;
 mod fullscreen;
 mod hotkeys;
 mod http_bridge;
@@ -35,11 +37,25 @@ use tauri::{
 ///
 /// 已存在就 show + unminimize + focus，不重复创建（重复创建会得到第二个
 /// 同名 label 的窗口并直接报错）。
+/// 设置窗口当前想落在哪个 tab（`open_settings_window(tab)` 写入，
+/// 设置页挂载时用 `take_settings_tab` 取走）。
+static PENDING_SETTINGS_TAB: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// 打开（或聚焦已有的）设置窗口。
 ///
 /// 三个入口共用：前端 `open_settings_window` 命令、启动参数 `--settings`、
 /// 以及第二个实例转发过来的「打开设置」事件。
 pub(crate) fn create_settings_window(app: &AppHandle) -> Result<(), String> {
+    create_settings_window_at(app, None)
+}
+
+/// 打开设置窗口，并让新窗口**从 URL 上**就知道该落在哪个 tab。
+///
+/// 之前只在内存里存 pending + 前端 `take_settings_tab` 取，实际踩了两个坑：
+/// ① React StrictMode 把挂载 effect 跑两遍，第二遍取到 null，又落回「外观」；
+/// ② 窗口创建与页面加载存在时序，取早取晚都不可靠。
+/// 直接把 tab 写进 `index.html?tab=xxx`，前端从 `location.search` 读 —— 没有竞态。
+fn create_settings_window_at(app: &AppHandle, tab: Option<&str>) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -47,7 +63,12 @@ pub(crate) fn create_settings_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
+    let url = match tab.filter(|t| !t.trim().is_empty()) {
+        Some(tab) => WebviewUrl::App(format!("index.html?tab={}", url_encode(tab)).into()),
+        None => WebviewUrl::App("index.html".into()),
+    };
+
+    WebviewWindowBuilder::new(app, "settings", url)
         .title("Tauriisland 设置")
         .inner_size(800.0, 640.0)
         .min_inner_size(620.0, 440.0)
@@ -69,9 +90,44 @@ pub(crate) fn create_settings_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 极小的百分号编码：tab 名只会是 `[a-z]`，但别把未转义值拼进 URL。
+fn url_encode(raw: &str) -> String {
+    raw.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
 #[tauri::command]
-async fn open_settings_window(app: AppHandle) -> Result<(), String> {
-    create_settings_window(&app)
+async fn open_settings_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    let tab = tab.filter(|t| !t.trim().is_empty());
+    if let Some(tab) = tab.clone() {
+        if let Ok(mut slot) = PENDING_SETTINGS_TAB.lock() {
+            *slot = Some(tab.clone());
+        }
+        // 窗口已经开着：直接把 tab 推给设置页（新窗口则靠 URL 参数 + take_settings_tab）。
+        if let Some(window) = app.get_webview_window("settings") {
+            let _ = window.emit("settings:open-tab", tab);
+        }
+    }
+    create_settings_window_at(&app, tab.as_deref())
+}
+
+/// 设置页挂载时调用一次，取走「打开时想落在哪个 tab」。
+///
+/// 用「先存后取」而不是 URL hash / window.eval：新窗口的 WebView 在
+/// 创建后还要加载 JS，emit 过去会丢；取一次就清空，不会影响之后的手动切页。
+#[tauri::command]
+fn take_settings_tab() -> Option<String> {
+    PENDING_SETTINGS_TAB
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
 }
 
 /// 获取当前音乐播放信息 — Rust SMTC，自动 spawn_blocking 避免阻塞主线程。
@@ -501,6 +557,25 @@ fn app_log_note(text: String) {
     boot_log::info("dev", &text);
 }
 
+/// 前端把错误写进同一份日志（类别取功能名前缀，例如 `clipboard`）。
+///
+/// 为什么要这条命令：岛屿页里绝大多数交互是 `invoke`，失败时只有 DevTools 看得到。
+/// 用户不开 DevTools 就只能看到「点了没反应」，也没法把原因抄给我。
+///
+/// 类别只取 `:` 之前的那段：开发者页按类别分组，若把
+/// `clipboard:clipboard_list` 整串当类别，分组列表会被几十个命令名撑满。
+#[tauri::command]
+fn app_log_frontend(level: String, scope: String, message: String) {
+    let category = scope.split(':').next().unwrap_or("web");
+    let body = format!("[{scope}] {message}");
+    match level.as_str() {
+        "error" => boot_log::error(category, &body),
+        "warn" => boot_log::warn(category, &body),
+        "debug" => boot_log::debug(category, &body),
+        _ => boot_log::info(category, &body),
+    }
+}
+
 /// 内存/CPU 采样的当前配置，供开发者页回显。
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -536,19 +611,44 @@ fn memwatch_reveal() -> Result<(), String> {
     boot_log::reveal(&memwatch::file_path())
 }
 
-/// 用系统默认浏览器打开一个链接（关于页的仓库 / 反馈入口）。
+/// 用系统默认浏览器打开一个链接（关于页的仓库 / 反馈入口，以及 AMLL 歌词出处）。
 ///
-/// 只放行本项目自己的 GitHub 地址：这个命令是给固定链接用的，不是通用「打开任意
-/// 网址」的能力，避免以后一个前端 bug 就能把用户带去任意页面。
-#[tauri::command]
-fn open_url(url: String) -> Result<(), String> {
-    const ALLOWED: [&str; 2] = [
+/// 不是通用「打开任意网址」的能力，白名单按**形状**收紧：
+/// · 本项目两个固定地址；
+/// · AMLL TTML DB 的 raw-lyrics 歌词文件（仓库固定路径，文件名只含字母数字与 `-_`）；
+/// · GitHub 单段用户名主页（歌词作者链接）。
+/// 带额外路径段、查询串或别的协议一律拒绝，避免以后一个前端 bug 就能把用户带去任意页面。
+fn is_open_url_allowed(url: &str) -> bool {
+    const EXACT: [&str; 2] = [
         "https://github.com/shanyue16/Tauriisland",
         "https://github.com/shanyue16/Tauriisland/issues",
     ];
-    if !ALLOWED.iter().any(|a| *a == url) {
+    if EXACT.contains(&url) {
+        return true;
+    }
+    if let Some(file) =
+        url.strip_prefix("https://github.com/amll-dev/amll-ttml-db/blob/main/raw-lyrics/")
+    {
+        return !file.is_empty()
+            && file.ends_with(".ttml")
+            && file
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
+    }
+    if let Some(login) = url.strip_prefix("https://github.com/") {
+        return !login.is_empty()
+            && login.len() <= 39
+            && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    }
+    false
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !is_open_url_allowed(&url) {
         return Err(format!("不允许打开的地址：{url}"));
     }
+
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -565,6 +665,46 @@ fn open_url(url: String) -> Result<(), String> {
     {
         let _ = url;
         Err("仅支持 Windows".to_string())
+    }
+}
+
+#[cfg(test)]
+mod open_url_whitelist_tests {
+    use super::is_open_url_allowed;
+
+    #[test]
+    fn allows_project_links() {
+        assert!(is_open_url_allowed(
+            "https://github.com/shanyue16/Tauriisland"
+        ));
+        assert!(is_open_url_allowed(
+            "https://github.com/shanyue16/Tauriisland/issues"
+        ));
+    }
+
+    #[test]
+    fn allows_amll_lyric_file_and_author_page() {
+        assert!(is_open_url_allowed(
+            "https://github.com/amll-dev/amll-ttml-db/blob/main/raw-lyrics/1689087424000-39523898-47876155.ttml"
+        ));
+        assert!(is_open_url_allowed("https://github.com/Steve-xmh"));
+    }
+
+    #[test]
+    fn rejects_other_shapes() {
+        // 别的仓库/路径段
+        assert!(!is_open_url_allowed("https://github.com/evil/repo"));
+        // 文件链接不许带查询串或其它路径
+        assert!(!is_open_url_allowed(
+            "https://github.com/amll-dev/amll-ttml-db/blob/main/raw-lyrics/a.ttml?x=1"
+        ));
+        assert!(!is_open_url_allowed(
+            "https://github.com/amll-dev/amll-ttml-db/blob/main/raw-lyrics/../secret"
+        ));
+        // 非 http(s) 协议、别的站点
+        assert!(!is_open_url_allowed("javascript:alert(1)"));
+        assert!(!is_open_url_allowed("https://example.com/x"));
+        assert!(!is_open_url_allowed(""));
     }
 }
 
@@ -792,6 +932,7 @@ pub fn run() {
             app_log_set_persist,
             app_log_set_enabled,
             app_log_note,
+            app_log_frontend,
             app_log_clear,
             app_log_export,
             app_log_reveal,
@@ -804,7 +945,36 @@ pub fn run() {
             set_chat_watch,
             chat_status,
             chat::chat_probe,
-            open_settings_window,
+            caldav::caldav_request,
+            caldav::dpapi_protect,
+            caldav::dpapi_unprotect,
+            clipboard::clipboard_configure,
+            clipboard::clipboard_list,
+            clipboard::clipboard_delete,
+            clipboard::clipboard_clear,
+            clipboard::clipboard_stats,
+            clipboard::clipboard_image_data,
+        clipboard::clipboard_copy,
+        clipboard::clipboard_paste,
+        clipboard::clipboard_set_tags,
+        clipboard::clipboard_tags,
+        clipboard::clipboard_tag_create,
+        clipboard::clipboard_tag_rename,
+        clipboard::clipboard_tag_delete,
+        clipboard::clipboard_open_folder,
+        clipboard::clipboard_type_text,
+        clipboard::clipboard_set_pinned,
+        clipboard::clipboard_export_tiez,
+        clipboard::clipboard_preview,
+        clipboard::clipboard_preview_last,
+        clipboard::clipboard_preview_hide,
+        clipboard::clipboard_preview_resize,
+        clipboard::clipboard_popup_toast,
+        clipboard::clipboard_create_entry,
+        clipboard::clipboard_update_entry,
+        clipboard::clipboard_import_tiez,
+        open_settings_window,
+        take_settings_tab,
         ])
         .setup(move |app| {
             boot_log::info("boot", "setup() entered");
@@ -826,6 +996,16 @@ pub fn run() {
 
             // 单实例：监听「用户又点了一次应用」的信号，把窗口拉出来置前。
             single_instance::spawn_activation_listener(app.handle().clone());
+
+            // 剪贴板历史：先建库（失败不影响启动，设置页会显示不可用），再起轮询线程。
+            if let Err(e) = clipboard::init(app.handle()) {
+                boot_log::warn("clipboard", &format!("剪贴板存储初始化失败（功能禁用）: {e}"));
+            } else {
+                clipboard::spawn_listener(app.handle().clone());
+                // Win+V 双向开关的低级键盘钩子。装不上只记日志（退回系统 Win+V 行为），
+                // 所以放在采集线程之后、失败也不影响采集。
+                clipboard::spawn_win_v_hook(app.handle().clone());
+            }
 
             // 「打开设置」通道：第二个实例带 --settings 启动时由这里建窗口；
             // 首实例自己带 --settings 启动也在这里直接开。
@@ -893,6 +1073,10 @@ pub fn run() {
         } if label == "main" && !QUITTING.load(Ordering::SeqCst) => {
             boot_log::warn("window", "main 窗口被销毁 → 自动重建");
             show_or_create_island(app);
+        }
+        // 真正退出前：没开「持久化存储」就把剪贴板历史清掉。
+        tauri::RunEvent::Exit => {
+            clipboard::clear_on_exit_if_needed();
         }
         _ => {}
     });

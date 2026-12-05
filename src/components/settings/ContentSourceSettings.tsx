@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSettings } from "../../stores/settings";
 import { useI18n } from "../../languages";
 import { FIELD_STYLE } from "./styles";
+import ScheduleSubscriptions from "./ScheduleSubscriptions";
 
 export default function ContentSourceSettings() {
   const { settings, updateSettings } = useSettings();
@@ -50,6 +51,9 @@ export default function ContentSourceSettings() {
           </div>
         </div>
       </div>
+
+      {/* 日程订阅：从链接导入后在这里管理（同步 / 自动 / 删除） */}
+      <ScheduleSubscriptions />
     </div>
   );
 }

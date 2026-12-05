@@ -49,6 +49,26 @@ const PLAIN_MOD = /^(ctrl|control|alt|shift|win|meta|super)$/i;
 /** 带侧前缀的修饰键 */
 const SIDED_MOD = /^([lr])(ctrl|control|alt|shift|win|meta|super)$/i;
 
+/** 非字母数字键：`e.code` → 文本里用的键名 */
+const NAMED_KEYS: Record<string, string> = {
+  Space: "Space",
+  Enter: "Enter",
+  NumpadEnter: "Enter",
+  Tab: "Tab",
+  Escape: "Esc",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Insert: "Insert",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+};
+
 /** 把一次按键事件组合成规范键位文本；不合法返回 null（继续等下一次按键） */
 export function comboFromEvent(
   e: KeyboardEvent,
@@ -72,8 +92,12 @@ export function comboFromEvent(
 
   const letter = /^Key([A-Z])$/.exec(e.code);
   const digit = /^Digit([0-9])$/.exec(e.code);
-  const fn = /^F([1-9]|1[0-2])$/.exec(e.code);
-  const main = letter?.[1] ?? digit?.[1] ?? fn?.[0] ?? null;
+  // F1–F24 与 Rust 的 `vk_for_name` 对齐（常用只有 F1–F12，但别把上限焊死）
+  const fn = /^F([1-9]|1[0-9]|2[0-4])$/.exec(e.code);
+  // Ctrl+Space 这类非字母主键：早先只认字母/数字/F 键，
+  // 于是「改成别的键之后再也录不回 Ctrl+Space」——用户 2026-12-05 反馈。
+  const named = NAMED_KEYS[e.code] ?? null;
+  const main = letter?.[1] ?? digit?.[1] ?? fn?.[0] ?? named;
   if (!main || mods.length === 0) return null;
   // 只有 Shift 的组合不能注册：Shift+A 就是打大写 A，全局劫持会把用户字都吃掉
   if (mods.every((m) => m.toUpperCase().endsWith("SHIFT"))) return null;

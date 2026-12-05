@@ -93,6 +93,13 @@ export interface ScheduleStore {
   upsertImported: (incoming: CalendarEvent[]) => { added: number; updated: number };
 
   /**
+   * 删掉指定 uid 的导入事件（订阅重拉时，远端已删除的那些）。
+   *
+   * 只动 `source === "ics"` 且 uid 命中的事件 —— 用户手动建的同名日程不会误删。
+   */
+  removeImportedByUid: (uids: string[]) => number;
+
+  /**
    * 收到别的岛广播来的整份日程（`islands://sync` topic=schedule）。
    *
    * 只更新内存、不再写盘 —— 发起方已经落过盘；两边都写会互相覆盖。
@@ -215,6 +222,21 @@ export const useScheduleStore = create<ScheduleStore>((set, get) => ({
     return { added, updated };
   },
 
+  removeImportedByUid: (uids) => {
+    if (uids.length === 0) return 0;
+    const drop = new Set(uids);
+    const before = get().events.length;
+    const events = get().events.filter(
+      (event) => !(event.source === "ics" && event.uid !== undefined && drop.has(event.uid))
+    );
+    const removed = before - events.length;
+    if (removed > 0) {
+      set({ events });
+      persist(events);
+    }
+    return removed;
+  },
+
   applyRemote: (raw) => {
     const events = raw
       .map((item) => normalizeEvent(item))
@@ -244,12 +266,5 @@ export const useScheduleStore = create<ScheduleStore>((set, get) => ({
       });
   },
 }));
-
-/** 日历月历用：某个日期键上有没有事件（圆点） */
-export function hasEventsOnDate(events: CalendarEvent[], dateKey: string): boolean {
-  const [y, m, d] = dateKey.split("-").map(Number);
-  const day = new Date(y, m - 1, d);
-  return events.some((event) => expandEvent(event, startOfDay(day), endOfDay(day)).length > 0);
-}
 
 export { toLocalDateKey };

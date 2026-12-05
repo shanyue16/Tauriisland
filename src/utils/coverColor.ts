@@ -64,6 +64,39 @@ function hslToHex(h: number, s: number, l: number): string {
   return toHex(hue2rgb(p, q, h + 1 / 3) * 255, hue2rgb(p, q, h) * 255, hue2rgb(p, q, h - 1 / 3) * 255);
 }
 
+/** RGB → HSL（h/s/l 均为 0~1）。取色相关的三个派生色共用这一份换算。 */
+function toHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
+  const max = Math.max(r, g, b) / 255;
+  const min = Math.min(r, g, b) / 255;
+  const l = (max + min) / 2;
+  const d = max - min;
+  if (d <= 0) return { h: 0, s: 0, l };
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number;
+  if (max === r / 255) h = ((g - b) / 255 / d + (g < b ? 6 : 0)) / 6;
+  else if (max === g / 255) h = ((b - r) / 255 / d + 2) / 6;
+  else h = ((r - g) / 255 / d + 4) / 6;
+  return { h, s, l };
+}
+
+/**
+ * 取互补色（色相 +180°）。
+ *
+ * 用途：逐字（卡拉OK）高亮 —— 整行用封面主色高亮，逐字再用主色就"同色叠同色"、
+ * 看不出唱到哪个字；所以逐字改用它的互补色。饱和度/亮度做一次下限夹取，
+ * 保证在深色岛上仍旧读得清（主色可能是低饱和的暗色）。
+ */
+export function complement(hex: string): string {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return hex;
+  const { h, s, l } = toHsl(rgb.r, rgb.g, rgb.b);
+  return hslToHex(
+    (h + 0.5) % 1,
+    Math.min(1, Math.max(0.5, s)),
+    Math.min(0.8, Math.max(0.58, l))
+  );
+}
+
 /** 生成同色系的次级色（更亮一档），用于渐变/镜像线 */
 export function lighten(hex: string, amount = 0.16): string {
   const rgb = hexToRgb(hex);

@@ -19,6 +19,11 @@ export interface ProviderLyrics {
 export interface Candidate {
   /** 该源用于取歌词的主键（netease=歌曲 id，QQ=songmid，酷狗=hash） */
   id: string;
+  /**
+   * 主键之外的数字 id（目前只有 QQ 用：songmid 取 QRC 时接口还要 songID）。
+   * 别的源留空即可。
+   */
+  numericId?: string;
   title: string;
   artists: string[];
   album?: string;

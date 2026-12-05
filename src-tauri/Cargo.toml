@@ -1,6 +1,6 @@
 [package]
 name = "tauriisland"
-version = "26.11.2801"
+version = "26.12.501"
 description = "A Dynamic Island for Windows"
 authors = ["shanyue16"]
 license = "AGPL-3.0-or-later"
@@ -24,6 +24,10 @@ tauri-plugin-autostart = "2"
 #    （panic: failed to initialize plugin `http`）。我们只发无状态的 GET，
 #    不依赖 cookie 持久化，关掉即可根除这条启动失败路径。
 tauri-plugin-http = { version = "2", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy"] }
+# CalDAV 走 Rust 侧自己的 reqwest（见 src/caldav.rs）：plugin-http 会强加 `Origin` 头，
+# Feishu 的 CalDAV 网关见到它就回 403，而前端又删不掉这个头。
+# 版本与 features 和上面 plugin-http 对齐，避免重复编译两份 reqwest。
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "system-proxy"] }
 # 发送系统通知（toast）。未打包桌面应用可以直接发，不需要 MSIX 包标识。
 # ⚠️ desktop 端只用到 title / body / icon / sound —— 官方文档明确
 #    "scheduling, grouping and action related options are ignored"，
@@ -38,6 +42,9 @@ base64 = "0.22"
 #    只读主库会丢掉绝大多数最新通知 → 必须把 .db/-wal/-shm 三个文件一起复制
 #    到临时目录再打开副本（详见 Temp/plans/notifications-plan.md §2.2）。
 rusqlite = { version = "0.40", features = ["bundled"] }
+# 剪贴板历史：CF_DIB → PNG。`bmp` 用来把裸 DIB（缺 14 字节文件头）包成 BMP 再解码，
+# 这样不用自己写 24/32/16bpp + BITFIELDS 的像素解码；`png` 是入库格式。
+image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg", "gif", "webp"] }
 # HTTP 回环桥：外部应用用 POST 推进来通知
 axum = "0.7"
 tower = "0.5"
@@ -96,6 +103,14 @@ windows = { version = "0.58", features = [
   # 本地时间戳（日志文件名用的 [年-月-日_时-分-秒]）：GetLocalTime 在
   # Win32::System::SystemInformation 下。不引 chrono/time 这类时区库。
   "Win32_System_SystemInformation",
+  # CalDAV 密码加密存储：CryptProtectData/CryptUnprotectData + CRYPT_INTEGER_BLOB
+  # 在 Win32::Security::Cryptography 下；缺这个 feature 只会报 unresolved import。
+  "Win32_Security_Cryptography",
+  # 剪贴板历史：OpenClipboard/GetClipboardData/GetClipboardSequenceNumber/
+  # RegisterClipboardFormatW 在 Win32::System::DataExchange 下；
+  # GlobalLock/GlobalSize 在 Win32::System::Memory 下（读 CF_DIB/CF_HTML 的 HGLOBAL）。
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
   "implement",
 ] }
 

@@ -10,8 +10,9 @@ import {
   normalizeHotkey,
   sidesFromCodes,
 } from "../../utils/hotkeys";
+import { configureClipboard } from "../../services/clipboard";
 
-type HotkeyField = "hotkeyQuit" | "hotkeyToggle";
+type HotkeyField = "hotkeyQuit" | "hotkeyToggle" | "hotkeyClipboard";
 
 export default function ShortcutsSettings() {
   const { settings, updateSettings } = useSettings();
@@ -19,6 +20,7 @@ export default function ShortcutsSettings() {
   const [recording, setRecording] = useState<HotkeyField | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+
 
   // 始终指向最新设置：录制结束恢复注册时要用当前值（闭包里的 settings 会旧）。
   const settingsRef = useRef(settings);
@@ -108,10 +110,15 @@ export default function ShortcutsSettings() {
       // 录新键后旧错误已过时：先清掉，注册若再失败会由新事件补上
       setError(null);
       if (recording === "hotkeyQuit") updateSettings({ hotkeyQuit: combo });
-      else updateSettings({ hotkeyToggle: combo });
+      else if (recording === "hotkeyToggle") updateSettings({ hotkeyToggle: combo });
+      else updateSettings({ clipboardHookAccelerator: combo });
       setRecording(null);
     };
     pressedModCodesRef.current.clear();
+    // 录制期间把剪贴板唤出钩子临时关掉：钩子在系统层吞键，
+    // 不然按 Ctrl+Space 会被它吃掉，录制页根本收不到这个组合。
+    const before = useSettings.getState().settings;
+    void configureClipboard({ ...before, clipboardCtrlSpaceShortcut: false });
     window.addEventListener("keydown", trackDown, true);
     window.addEventListener("keyup", trackUp, true);
     window.addEventListener("keydown", onKey, true);
@@ -119,19 +126,26 @@ export default function ShortcutsSettings() {
       window.removeEventListener("keydown", trackDown, true);
       window.removeEventListener("keyup", trackUp, true);
       window.removeEventListener("keydown", onKey, true);
+      void configureClipboard(useSettings.getState().settings);
     };
   }, [recording, updateSettings]);
 
   const rows: { field: HotkeyField; label: string }[] = [
     { field: "hotkeyQuit", label: t("settings.shortcuts.quit") },
     { field: "hotkeyToggle", label: t("settings.shortcuts.toggle") },
+    // 剪贴板唤出键与上面两个走同一套录制：同样受「区分左右修饰键」影响。
+    { field: "hotkeyClipboard", label: t("settings.shortcuts.clipboardKey") },
   ];
+
+  /** 三个键的当前值：剪贴板唤出键存在 `clipboardHookAccelerator` 里。 */
+  const hotkeyValue = (field: HotkeyField) =>
+    field === "hotkeyClipboard" ? settings.clipboardHookAccelerator : settings[field];
 
   // 搜索同时匹配名称与当前键位（"toggle" / "Alt+Z" 都能命中）
   const q = query.trim().toLowerCase();
   const shown = q
     ? rows.filter(({ field, label }) => {
-        const shown = displayHotkey(settings[field], settings.distinguishSideKeys);
+        const shown = displayHotkey(hotkeyValue(field), settings.distinguishSideKeys);
         return label.toLowerCase().includes(q) || shown.toLowerCase().includes(q);
       })
     : rows;
@@ -187,13 +201,24 @@ export default function ShortcutsSettings() {
             >
               {recording === field
                 ? t("settings.shortcuts.recording")
-                : displayHotkey(settings[field], settings.distinguishSideKeys)}
+                : displayHotkey(hotkeyValue(field), settings.distinguishSideKeys)}
             </button>
           </div>
         ))}
         {shown.length === 0 && (
           <div className="text-[11px] opacity-45 py-2">{t("settings.shortcuts.searchEmpty")}</div>
         )}
+      </div>
+
+      <div className="space-y-1">
+        <Toggle
+          label={t("settings.shortcuts.clipboard")}
+          value={settings.clipboardCtrlSpaceShortcut}
+          onChange={(v) => updateSettings({ clipboardCtrlSpaceShortcut: v })}
+        />
+        <p className="text-[10px] opacity-60 leading-relaxed pl-0.5">
+          {t("settings.shortcuts.clipboardHint")}
+        </p>
       </div>
 
       <p className="text-[10px] opacity-60 leading-relaxed">{t("settings.shortcuts.hint")}</p>

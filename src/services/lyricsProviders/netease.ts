@@ -7,14 +7,16 @@
  * ⚠️ 实测（2026-10-10）：`interface3 /api/song/lyric/v1` 现在把 `lrc.lyric` 返回成
  * **「每行一个 JSON 对象」的文本**，而不是标准 LRC：
  *     {"t":12340,"c":[{"tx":"这一路上走走停停"}]}
- *   （t = 毫秒时间戳，c[].tx = 该行的文本片段；yrc 字段已不再返回）
+ *   （t = 毫秒时间戳，c[].tx = 该行的文本片段）
  * eIsland 只按 LRC/YRC 解析，遇到这种响应会得到 0 行 —— 这正是「有时拿不到歌词」的一大成因。
- * 这里两种格式都吃：先按标准 LRC 解析，0 行再按上面的 JSON 格式解析。
+ * 这里三种格式都吃：`yrc.lyric`（原生逐字，优先）→ 标准 LRC → 上面的 JSON 格式。
  */
 
 import { fetch } from "@tauri-apps/plugin-http";
 import type { LyricLine } from "../../types/lyrics";
 import { cleanArtist, cleanTitle, parseSyncedLrc } from "../../utils/lrcParser";
+import { hasNativeWordTimings } from "../../utils/qrcParser";
+import { parseYrc } from "../../utils/yrcParser";
 import { pickBest } from "./matcher";
 import type { Candidate, ProviderLyrics } from "./types";
 
@@ -123,6 +125,22 @@ async function search(title: string, artist: string): Promise<ProviderLyrics | n
     "https://interface3.music.163.com/api/song/lyric/v1",
     `id=${best.id}&lv=-1&kv=-1&tv=-1&rv=-1&yv=-1&ytv=-1&yrv=-1`
   );
+
+  // 网易云搜索返回的 duration 是毫秒
+  const duration = best.durationMs && best.durationMs > 0 ? Math.round(best.durationMs / 100) / 10 : null;
+
+  // ① 原生逐字：部分曲目的 yrc 字段仍然有货（QRC/YRC 这类逐字时间轴）
+  const yrcObj = lrcJson?.yrc as Record<string, unknown> | undefined;
+  const yrcText = typeof yrcObj?.lyric === "string" ? yrcObj.lyric : "";
+  if (yrcText) {
+    const yrcLines = parseYrc(yrcText);
+    if (hasNativeWordTimings(yrcLines)) {
+      console.info(`[Lyrics] netease 原生逐字(YRC): "${title} / ${artist}"（${yrcLines.length} 行）`);
+      return { lines: yrcLines, duration };
+    }
+  }
+
+  // ② 行级：标准 LRC → 网易云逐行 JSON
   const lrcObj = lrcJson?.lrc as Record<string, unknown> | undefined;
   const text = typeof lrcObj?.lyric === "string" ? lrcObj.lyric : "";
   if (!text) return null;
@@ -130,8 +148,6 @@ async function search(title: string, artist: string): Promise<ProviderLyrics | n
   const lines = parseAnyLyric(text);
   if (lines.length === 0) return null;
 
-  // 网易云搜索返回的 duration 是毫秒
-  const duration = best.durationMs && best.durationMs > 0 ? Math.round(best.durationMs / 100) / 10 : null;
   return { lines, duration };
 }
 

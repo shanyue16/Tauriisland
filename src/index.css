@@ -506,4 +506,22 @@ input[type="range"]::-webkit-slider-thumb:hover {
   }
 }
 
+/* 剪贴板页底部提示胶囊：轻上浮 + 淡入（180ms 内完成，不抢注意力）。 */
+@keyframes clipboardToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clipboard-toast {
+    animation: none !important;
+  }
+}
+
 

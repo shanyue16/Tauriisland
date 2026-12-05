@@ -8,6 +8,7 @@ export const shell: Dict = {
   "settings.tabs.shortcuts": "快捷键",
   "settings.tabs.content": "内容源",
   "settings.tabs.music": "歌曲",
+  "settings.tabs.clipboard": "剪贴板",
   "settings.tabs.notification": "通知",
   "settings.tabs.advanced": "高级",
   "settings.tabs.external": "外部链接",

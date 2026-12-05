@@ -27,7 +27,7 @@ import { useSettings } from "../stores/settings";
 import { useCustomSounds } from "../stores/customSounds";
 import type { CustomSound } from "../types";
 
-export type SoundKind = "notification" | "alarm";
+export type SoundKind = "notification" | "alarm" | "clipboard";
 
 /** 生成一个自定义音效 id（调用方负责写回 settings.customSounds） */
 export function newCustomSoundId(): string {
@@ -68,7 +68,8 @@ const pool = new Map<string, HTMLAudioElement>();
 let stopTimer: number | null = null;
 
 function pickSource(kind: SoundKind, choice: string, customSounds: CustomSound[]): string | null {
-  const list = kind === "notification" ? NOTIFICATION_SOUNDS : ALARM_SOUNDS;
+  // 剪贴板提示音与通知音共用同一套内置素材，但选择独立（设置 → 剪贴板 → 提示音效）。
+  const list = kind === "alarm" ? ALARM_SOUNDS : NOTIFICATION_SOUNDS;
   const fallback = list[0].file;
   if (choice === "none") return null;
   // 自定义音效库：按 id 取（kind 只用于下拉列表分组，不限制播放）
@@ -114,6 +115,32 @@ function notificationSrc(): string | null {
 function alarmSrc(): string | null {
   const s = useSettings.getState().settings;
   return pickSource("alarm", s.alarmSound, useCustomSounds.getState().sounds);
+}
+
+/** 剪贴板提示音源（外部复制/粘贴、页内粘贴都用它） */
+function clipboardSrc(): string | null {
+  const s = useSettings.getState().settings;
+  if (!s.clipboardSoundEnabled) return null;
+  return pickSource("clipboard", s.clipboardSound, useCustomSounds.getState().sounds);
+}
+
+/**
+ * 播一声剪贴板提示音。
+ *
+ * 与 `playPromptSound` 的区别只有音源：它读 `clipboardSound`，
+ * 于是「提示音效」可以单独指定/静音，不必连通知音一起改。
+ */
+export function playClipboardSound(): void {
+  const src = clipboardSrc();
+  if (!src) return;
+  const el = element(src, false, PROMPT_VOLUME);
+  if (!el) return;
+  try {
+    el.currentTime = 0;
+    void el.play().catch((err) => console.error("[audio] clipboard play failed:", err));
+  } catch (err) {
+    console.error("[audio] clipboard play threw:", err);
+  }
 }
 
 /**
@@ -172,11 +199,16 @@ export function stopAlarm(): void {
  * 提醒音只响一遍；闹钟音试听到 4 秒自动停（真响铃是 30 秒，试听没必要那么久）。
  */
 export function previewSound(kind: SoundKind): void {
-  if (kind === "notification") {
-    playPromptSound();
+  if (kind === "alarm") {
+    startAlarm(4_000);
     return;
   }
-  startAlarm(4_000);
+  // 通知与剪贴板都是「一声」，只是各读各的 settings 键
+  if (kind === "clipboard") {
+    playClipboardSound();
+    return;
+  }
+  playPromptSound();
 }
 
 /**

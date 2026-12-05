@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useSettings } from "../stores/settings";
 import { useI18n } from "../languages";
 import { THEME_PRESETS, type ThemeType } from "../types";
+import { recordError } from "../services/appLog";
 
 /**
  * 最大态（岛内设置页）的「快捷设置」。
@@ -87,8 +88,11 @@ export default function QuickSettings() {
       <button
         type="button"
         onClick={() => {
-          void invoke("open_settings_window").catch((e) => {
-            console.error("open_settings_window failed:", e);
+          // 显式给 tab（null = 落在默认页）：Rust 侧签名是
+          // `open_settings_window(app, tab: Option<String>)`，少传参数在部分
+          // Tauri 版本上会直接拒绝调用。
+          void invoke("open_settings_window", { tab: null }).catch((e) => {
+            recordError("settings:open_settings_window", e);
           });
         }}
         className="mt-auto text-[11px] font-medium"

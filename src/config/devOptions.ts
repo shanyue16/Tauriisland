@@ -11,23 +11,11 @@
 /**
  * 开发期与运行期的前端闸门。
  *
- * `DEV_OPTIONS` 只是开发期常量；**右键菜单**那道闸是运行期行为，由设置页
- * 「开发者 → 网页右键菜单」控制（`settings.webviewContextMenu`），正式版同样生效。
+ * 「右键菜单」那道闸是运行期行为，由设置页「开发者 → 网页右键菜单」控制
+ * （`settings.webviewContextMenu`），正式版同样生效。
  */
 
 import { useSettings } from "../stores/settings";
-
-export interface DevOptions {
-  /**
-   * 兼容旧开关：`true` = 屏蔽 WebView2 自带的浏览器右键菜单。
-   * 运行时是否放行由设置项 `webviewContextMenu` 决定（见 installContextMenuGuard）。
-   */
-  blockBrowserContextMenu: boolean;
-}
-
-export const DEV_OPTIONS: DevOptions = {
-  blockBrowserContextMenu: true,
-};
 
 /**
  * 在 `main.tsx` 里挂载一次。

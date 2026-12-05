@@ -5,6 +5,7 @@
   "windows": [
     "main",
     "settings",
+    "clip-preview",
     "island-*"
   ],
   "permissions": [
@@ -45,6 +46,15 @@
         { "url": "https://c.y.qq.com/*" },
         { "url": "https://y.qq.com/*" },
         { "url": "https://shc.y.qq.com/*" },
+
+        { "url": "https://amll-ttml-db.stevexmh.net/*" },
+        { "url": "https://*.jsdelivr.net/*" },
+        { "url": "https://raw.githubusercontent.com/*" },
+        { "url": "https://ghproxy.net/*" },
+        { "url": "https://ghfast.top/*" },
+        { "url": "https://gh-proxy.com/*" },
+
+        { "url": "https://*/*" },
 
         { "url": "http://127.0.0.1:32109/*" },
         { "url": "http://127.0.0.1:32107/*" },

@@ -8,6 +8,7 @@ import { schedule } from "./schedule";
 import { weather } from "./weather";
 import { music } from "./music";
 import { notification } from "./notification";
+import { clipboardPage } from "./clipboard";
 import { settings } from "./settings";
 
 export const en: Dict = {
@@ -19,5 +20,6 @@ export const en: Dict = {
   ...weather,
   ...music,
   ...notification,
+  ...clipboardPage,
   ...settings,
 };

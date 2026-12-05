@@ -7,6 +7,7 @@ import { interaction } from "./interaction";
 import { shortcuts } from "./shortcuts";
 import { content } from "./content";
 import { music } from "./music";
+import { clipboard } from "./clipboard";
 import { notification } from "./notification";
 import { advanced } from "./advanced";
 import { external } from "./external";
@@ -22,6 +23,7 @@ export const settings: Dict = {
   ...shortcuts,
   ...content,
   ...music,
+  ...clipboard,
   ...notification,
   ...advanced,
   ...external,

@@ -2,8 +2,9 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { fetchMusic } from "../services/music";
 import { useSettings } from "../stores/settings";
-import { fetchLyricsMulti, type LyricsResult } from "../services/lyrics";
+import { fetchLyricsMulti, type LyricsResult, type LyricsProvider } from "../services/lyrics";
 import { fetchLyricsFromFolia } from "../services/playbackSources/folia";
+import { setLyricsProvider } from "../services/lyricsRuntime";
 import { fetchStageSnapshot } from "../services/playbackSources/stage";
 import { kugouLookup, type KugouTrack } from "../services/kugou";
 import type { MusicData } from "../types/music";
@@ -33,6 +34,31 @@ function cacheLyrics(key: string, value: LyricsResult): void {
     if (oldest === undefined) break;
     lyricsCache.delete(oldest);
   }
+}
+
+/**
+ * 丢掉某一首的歌词缓存。歌词源策略变了要重取时用 —— 缓存里那份是按旧策略挑的。
+ */
+function dropCachedLyrics(key: string): void {
+  lyricsCache.delete(key);
+}
+
+/**
+ * 影响「取哪份歌词」的设置指纹。
+ *
+ * 这些项一变，当前这首歌用陈旧缓存就是错的（改了优先级却还要等下一首才生效，
+ * 用户只会以为开关没生效）。指纹只收这几项 —— 逐字开关不在此列：它只影响渲染，
+ * 且 provider 侧本来就会按开关决定是否下发 words。
+ */
+function lyricStrategyKey(): string {
+  const s = useSettings.getState().settings;
+  return [
+    s.lyricProviderPriority,
+    s.autoBestLyric ? "1" : "0",
+    s.localLyricPriority,
+    s.keepPlatformWordLyrics ? "1" : "0",
+    s.amllTtmlEnabled ? "1" : "0",
+  ].join("|");
 }
 const itunesCoverCache = new Map<string, string>();
 /** 酷狗专辑封面缓存（按 track key）——换回同一首时必须能从这里恢复 */
@@ -83,6 +109,19 @@ export function useMusic() {
 
   // refs (跨 render 持久化)
   const prevTrackKeyRef = useRef<string>("");
+  /** 上一次生效的歌词源策略指纹（变化即丢弃当前曲目的歌词缓存并重取） */
+  const lyricStrategyRef = useRef<string>(lyricStrategyKey());
+
+  /** 一次性更新「歌词 + 来源」：两者必须同时变，否则按平台偏移会晚一拍才生效。 */
+  const applyLyrics = useCallback(
+    (lines: LyricLine[], provider: LyricsProvider | null) => {
+      lyricsRef.current = lines;
+      setLyrics(lines);
+      // 渲染层（LyricsBlock / 胶囊）靠它挑平台偏移，见 utils/lyricClock
+      setLyricsProvider(provider);
+    },
+    []
+  );
   const lyricsRef = useRef<LyricLine[]>([]);
   const lrclibDurationRef = useRef<number>(0);
   /** 酷狗专辑封面（SMTC 无封面时用） */
@@ -198,8 +237,7 @@ export function useMusic() {
         // 白名单外的播放器：本拍视为"无歌曲"（只重置与曲目相关的引用与本地时钟）
         if (prevTrackKeyRef.current) {
           prevTrackKeyRef.current = "";
-          lyricsRef.current = [];
-          setLyrics([]);
+          applyLyrics([], null);
           kugouCoverRef.current = null;
         }
         stopTick();
@@ -288,9 +326,12 @@ export function useMusic() {
       const currentKey = makeTrackKey(m.title, m.artist);
       const hasTrack = m.active && m.title;
       const trackChanged = hasTrack && currentKey !== prevTrackKeyRef.current;
+      // 歌词源策略指纹（变化时同一首也要重取）
+      const lyricStrategy = lyricStrategyKey();
 
       if (trackChanged) {
         prevTrackKeyRef.current = currentKey;
+        lyricStrategyRef.current = lyricStrategy;
         lastTrackStablePollsRef.current = 0;
         lrclibDurationRef.current = 0;
         progressBaseRef.current = 0;
@@ -299,8 +340,7 @@ export function useMusic() {
         lastRawPosRef.current = 0;
         effectiveDurRef.current = 0;
         effectivePosRef.current = 0;
-        lyricsRef.current = [];
-        setLyrics([]);
+        applyLyrics([], null);
         kugouCoverRef.current = null;
 
         // 清掉待定 iTunes 兜底
@@ -314,8 +354,7 @@ export function useMusic() {
       } else if (!hasTrack && prevTrackKeyRef.current) {
         // 播放器退出
         prevTrackKeyRef.current = "";
-        lyricsRef.current = [];
-        setLyrics([]);
+        applyLyrics([], null);
         effectiveDurRef.current = 0;
         effectivePosRef.current = 0;
         stopTick();
@@ -323,6 +362,15 @@ export function useMusic() {
       } else if (hasTrack) {
         // 同一首歌连续 poll → 计数 + 1，稳定 N 次后才尝试 iTunes 兜底
         lastTrackStablePollsRef.current += 1;
+
+        // 歌词源策略（匹配优先级 / 自动兜底 / 本地优先 / 保留平台逐字 / AMLL）变了：
+        // 丢掉这首歌的缓存并重取。不这样做的话，用户改完设置要等下一首才看到变化，
+        // 而设置窗口又是「改动立即预览」的语义 —— 会直接读成「这个开关没生效」。
+        if (lyricStrategy !== lyricStrategyRef.current) {
+          lyricStrategyRef.current = lyricStrategy;
+          dropCachedLyrics(currentKey);
+          void loadTrackMeta(m.title || "", m.artist || "", m.app_name ?? null, rawDur);
+        }
       }
 
       // —— Duration 优先级链 ——
@@ -533,8 +581,7 @@ export function useMusic() {
         duration: prev?.duration ?? null,
         provider: "folia",
       });
-      lyricsRef.current = hit.lines;
-      setLyrics(hit.lines);
+      applyLyrics(hit.lines, "folia");
       console.info(`[useMusic] 本地源补取成功: "${title} / ${artist}"（${hit.lines.length} 行）`);
     }, LOCAL_LYRIC_RETRY_MS);
   }
@@ -566,8 +613,7 @@ export function useMusic() {
         : undefined;
     const cached = lyricsCache.get(key);
     if (cached) {
-      lyricsRef.current = cached.lines;
-      setLyrics(cached.lines);
+      applyLyrics(cached.lines, cached.provider ?? null);
       if (cached.duration && cached.duration > 0) {
         lrclibDurationRef.current = cached.duration;
         effectiveDurRef.current = cached.duration;
@@ -612,21 +658,18 @@ export function useMusic() {
       });
       if (result && result.lines.length > 0) {
         cacheLyrics(key, result);
-        lyricsRef.current = result.lines;
-        setLyrics(result.lines);
+        applyLyrics(result.lines, result.provider ?? null);
         if (result.duration && result.duration > 0) {
           lrclibDurationRef.current = result.duration;
           effectiveDurRef.current = result.duration;
         }
       } else {
-        lyricsRef.current = [];
-        setLyrics([]);
+        applyLyrics([], null);
       }
       // 这一轮不是本地源给的歌词 → 隔 5s 补取一次（Folia 可能刚打开、或刚切到这首歌）
       if (result?.provider !== "folia") scheduleLocalRetry(title, artist, key, wantDurationMs);
     } catch {
-      lyricsRef.current = [];
-      setLyrics([]);
+      applyLyrics([], null);
       scheduleLocalRetry(title, artist, key, wantDurationMs);
     }
   }
